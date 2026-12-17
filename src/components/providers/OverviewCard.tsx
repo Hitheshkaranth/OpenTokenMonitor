@@ -1,3 +1,4 @@
+import AntigravityQuotas from '@/components/providers/AntigravityQuotas';
 import ProviderLogo from '@/components/providers/ProviderLogo';
 import Sparkline from '@/components/charts/Sparkline';
 import WidgetGauge, { arcColor } from '@/components/meters/WidgetGauge';
@@ -79,7 +80,7 @@ const OverviewCard = ({ provider, snapshot, trend, breakdown = [], alerts = [], 
     >
       {/* Left: Gauge */}
       <div className="overview-card-gauge-wrap">
-        <WidgetGauge provider={provider} primaryPct={primaryPct} secondaryPct={secondaryPct} />
+        {(provider !== 'antigravity' || primary) && <WidgetGauge provider={provider} primaryPct={primaryPct} secondaryPct={provider === 'antigravity' ? undefined : secondaryPct} />}
       </div>
 
       {/* Center: Identity + metrics */}
@@ -98,7 +99,7 @@ const OverviewCard = ({ provider, snapshot, trend, breakdown = [], alerts = [], 
 
         {/* Usage windows */}
         <div className="overview-card-windows">
-          {snapshot ? (
+          {snapshot && provider === 'antigravity' ? <AntigravityQuotas snapshot={snapshot} /> : snapshot ? (
             <>
               <div className="overview-card-window">
                 <div className="overview-card-window-head">

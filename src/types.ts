@@ -59,6 +59,9 @@ export type TrayTitleMode = 'off' | 'percent' | 'cost';
 
 // Backend time-to-limit projection for one provider window (get_limit_forecasts).
 export interface WindowForecast {
+  quota_id?: string | null;
+  group?: string | null;
+  account_id?: string | null;
   provider: ProviderId;
   window_type: WindowType;
   utilization: number;
@@ -113,6 +116,10 @@ export interface ProjectUsage {
 }
 
 export interface UsageWindow {
+  quota_id?: string | null;
+  group?: string | null;
+  account_id?: string | null;
+  disabled?: boolean;
   window_type: WindowType;
   utilization: number;
   used?: number;

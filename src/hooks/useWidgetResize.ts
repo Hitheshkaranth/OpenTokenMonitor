@@ -3,7 +3,10 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { LogicalSize } from '@tauri-apps/api/dpi';
 import { isTauriRuntime } from '@/utils/runtime';
 
-const WIDGET_HEIGHT = 274;
+// Antigravity has two independent quota groups (four tiles) in the compact
+// card. Give the widget enough vertical room for all providers without
+// squeezing its typography or hiding the lower group.
+const WIDGET_HEIGHT = 460;
 const FULL_HEIGHT = 390;
 const FIXED_WIDTH = 360;
 

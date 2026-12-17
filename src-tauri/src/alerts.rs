@@ -66,6 +66,9 @@ pub fn build_alerts_with_thresholds(
     let mut alerts = Vec::new();
     for snapshot in snapshots {
         for window in &snapshot.windows {
+            if snapshot.stale || window.disabled {
+                continue;
+            }
             let utilization = window.utilization.clamp(0.0, 100.0);
             let (threshold_percent, severity): (u8, Option<AlertSeverity>) = match utilization {
                 u if u >= thresholds.critical as f64 => {
@@ -80,14 +83,22 @@ pub fn build_alerts_with_thresholds(
 
             let Some(severity) = severity else { continue };
             alerts.push(UsageAlert {
+                quota_id: window.quota_id.clone(),
+                group: window.group.clone(),
+                account_id: window.account_id.clone(),
                 provider: snapshot.provider,
                 window_type: window.window_type,
                 utilization,
                 threshold_percent,
                 severity,
                 message: format!(
-                    "{} {} reached {:.0}% (threshold {}%)",
+                    "{} {}{} reached {:.0}% (threshold {}%)",
                     snapshot.provider.as_str(),
+                    window
+                        .group
+                        .as_ref()
+                        .map(|g| format!("{g} "))
+                        .unwrap_or_default(),
                     format_window_label(window.window_type),
                     utilization,
                     threshold_percent
@@ -130,6 +141,10 @@ mod tests {
         UsageSnapshot {
             provider,
             windows: vec![UsageWindow {
+                quota_id: None,
+                group: None,
+                account_id: None,
+                disabled: false,
                 window_type: WindowType::Weekly,
                 utilization,
                 used: None,

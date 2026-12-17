@@ -1,3 +1,4 @@
+import AntigravityQuotas from '@/components/providers/AntigravityQuotas';
 import { useMemo, useState } from 'react';
 import { History, RefreshCw } from 'lucide-react';
 import CostTrendChart from '@/components/charts/CostTrendChart';
@@ -213,7 +214,7 @@ const ProviderCard = ({
       <div className="pcard-body">
         {/* Left column: gauge + usage + projects */}
         <div className="pcard-left">
-          <div className="pcard-gauge-section">
+          {(providerId !== 'antigravity' || primary) && <div className="pcard-gauge-section">
             <div className="pcard-gauge-wrap">
               <WidgetGauge provider={providerId} primaryPct={primaryPct} secondaryPct={secondaryPct} />
             </div>
@@ -239,8 +240,10 @@ const ProviderCard = ({
             </div>
           </div>
 
+          }
+          {providerId === 'antigravity' && <AntigravityQuotas snapshot={snapshot} />}
           {/* Usage bars */}
-          <div className="pcard-usage-panel">
+          <div className="pcard-usage-panel" style={providerId === 'antigravity' ? { display: 'none' } : undefined}>
             <div className="pcard-usage-row">
               <UsageBar pct={primaryPct} label={windowLabel(primary)} />
               <span className="pcard-usage-detail">{windowValueLabel(primary)}</span>

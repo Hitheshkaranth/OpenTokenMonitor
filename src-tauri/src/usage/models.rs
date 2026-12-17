@@ -102,6 +102,14 @@ pub enum WindowAccuracy {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UsageWindow {
+    #[serde(default)]
+    pub quota_id: Option<String>,
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub account_id: Option<String>,
+    #[serde(default)]
+    pub disabled: bool,
     pub window_type: WindowType,
     pub utilization: f64,
     pub used: Option<u64>,
@@ -118,6 +126,18 @@ pub struct UsageWindow {
 }
 
 impl UsageWindow {
+    /// Stable identity for history and notification keys, scoped by provider.
+    pub fn identity(&self, provider: ProviderId) -> String {
+        serde_json::to_string(&(
+            provider.as_str(),
+            &self.account_id,
+            &self.group,
+            &self.quota_id,
+            self.window_type.as_str(),
+        ))
+        .expect("serializable identity")
+    }
+
     pub fn exact(
         window_type: WindowType,
         used: u64,
@@ -162,6 +182,10 @@ impl UsageWindow {
         note: impl Into<String>,
     ) -> Self {
         Self {
+            quota_id: None,
+            group: None,
+            account_id: None,
+            disabled: false,
             window_type,
             utilization: utilization.clamp(0.0, 100.0),
             used: None,
@@ -192,6 +216,10 @@ impl UsageWindow {
         let remaining = Some(limit.saturating_sub(used));
         let reset_countdown_secs = resets_at.map(|r| (r - Utc::now()).num_seconds());
         Self {
+            quota_id: None,
+            group: None,
+            account_id: None,
+            disabled: false,
             window_type,
             utilization,
             used: Some(used),
@@ -316,6 +344,12 @@ pub enum AlertSeverity {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UsageAlert {
+    #[serde(default)]
+    pub quota_id: Option<String>,
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub account_id: Option<String>,
     pub provider: ProviderId,
     pub window_type: WindowType,
     pub utilization: f64,

@@ -439,6 +439,10 @@ mod tests {
         UsageSnapshot {
             provider,
             windows: vec![UsageWindow {
+                quota_id: None,
+                group: None,
+                account_id: None,
+                disabled: false,
                 window_type: WindowType::FiveHour,
                 utilization,
                 used: None,

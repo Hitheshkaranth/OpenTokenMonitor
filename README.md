@@ -48,7 +48,7 @@ You run more than one coding agent. Each has its own quota window, its own reset
 
 Here is what the demo above walks through:
 
-1. **Rings in the menu bar.** Each provider gets its logo wrapped in two usage rings: the outer ring is its primary window (Claude 5-hour, Codex session, Antigravity 5-hour), the inner ring its secondary window (Claude 7-day, Codex weekly, Antigravity daily). They turn green → amber → red as you burn through them, so a glance is usually enough.
+1. **Rings in the menu bar.** Each provider gets its logo wrapped in usage rings. Antigravity's compact indicator follows the most restrictive enabled quota across its Gemini and Claude/GPT groups. Rings turn green → amber → red as consumption rises.
 2. **Click a ring to open that provider.** You land on its detail page: every quota window with a reset countdown, a **FULL IN** forecast when your current pace will hit 100 % before the reset, today's and 30-day cost, cache-hit rate and how much prompt caching saved you.
 3. **Overview.** Claude Code, Codex and Antigravity side by side, with live/local status, usage and a cost sparkline for each.
 4. **Projects.** Exact spend per working directory and per CLI session, read from the session logs your CLIs already write.
@@ -72,7 +72,7 @@ When the window is closed, the app keeps working in the background: the rings st
 <td width="50%" valign="top">
 
 ### 📊 Live limits
-- Claude **5-hour, 7-day and Opus** windows, Codex **session and weekly**, Antigravity **5-hour and daily**
+- Claude **5-hour, 7-day and Opus** windows, Codex **session and weekly**, Antigravity **Gemini and Claude/GPT 5-hour and weekly** windows
 - Reset countdowns on every window
 - **Menu-bar ring badges** per provider, colour-coded green → amber → red
 - Compact always-on-top **widget mode**
@@ -198,9 +198,9 @@ flowchart TB
 |---|---|---|---|
 | **Claude Code** | Anthropic usage API via the Claude CLI's OAuth token | `~/.claude/projects/**/*.jsonl` | 5-hour, 7-day, Opus weekly, extra credits |
 | **Codex** | ChatGPT usage via the Codex CLI's credentials (bearer → cookie → `codex` RPC) | `~/.codex/sessions/**/*.jsonl` | Session, weekly |
-| **Antigravity** | Local Antigravity language server on `127.0.0.1` | Antigravity log directory | 5-hour, daily request cap |
+| **Antigravity** | `agy usage --json` (preferred), local language server compatibility fallback | Antigravity log directory for local token analytics | Gemini and Claude/GPT groups, each with 5-hour and weekly quota buckets |
 
-When a live fetch fails, the last good snapshot stays on screen marked *stale*, and the provider falls back to local logs.
+Antigravity quota buckets are kept independent by provider, account when available, model group, bucket ID and window. Disabled buckets stay disabled even when their remaining fraction is `1`; exhausted buckets show 100% consumed. If live quota retrieval fails, the last verified quota is marked *stale*, or the quota is shown as unavailable when there is no verified snapshot. Local token analytics remain separate from subscription quota consumption and are never converted into fabricated quota percentages or request counts. Quota history is retained during the identity migration; legacy history is not assigned to a model group without reliable evidence.
 
 ---
 

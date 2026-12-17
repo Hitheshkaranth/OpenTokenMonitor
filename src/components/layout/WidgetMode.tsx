@@ -1,3 +1,4 @@
+import AntigravityQuotas from '@/components/providers/AntigravityQuotas';
 import { useEffect, useState } from 'react';
 import { Gauge, History, RefreshCw } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
@@ -153,7 +154,7 @@ const WidgetMode = ({
             const forecasts = allForecasts[id];
             const primaryPct = Math.max(0, Math.min(100, primary?.utilization ?? 0));
             const secondaryPct = secondary ? Math.max(0, Math.min(100, secondary.utilization ?? 0)) : undefined;
-            const emptyStateLabel = access.health === 'error' ? 'Unavailable' : 'Awaiting';
+            const emptyStateLabel = id === 'antigravity' || access.health === 'error' ? 'Unavailable' : 'Awaiting';
 
             return (
               <GlassPanel
@@ -172,11 +173,11 @@ const WidgetMode = ({
                 </div>
 
                 <div className="widget-provider-gauge-wrap">
-                  <WidgetGauge provider={id} primaryPct={primaryPct} secondaryPct={secondaryPct} />
+                  {(id !== 'antigravity' || primary) && <WidgetGauge provider={id} primaryPct={primaryPct} secondaryPct={id === 'antigravity' ? undefined : secondaryPct} />}
                 </div>
 
                 <div className="widget-provider-metrics">
-                  {snapshot ? (
+                  {snapshot && id === 'antigravity' ? <><span title="Most restrictive applicable quota">{primary ? `${primary.group} · ${widgetWindowLabel(primary.window_type)}` : 'Unavailable'}</span><AntigravityQuotas snapshot={snapshot} /></> : snapshot ? (
                     <>
                       <div className="widget-provider-complication">
                         <div className="widget-provider-complication-head">

@@ -29,15 +29,11 @@ export const windowLabel = (window?: UsageWindow) => {
 export const displayWindows = (snapshot?: UsageSnapshot): [UsageWindow | undefined, UsageWindow | undefined] => {
   if (!snapshot) return [undefined, undefined];
 
-  const [first, second] = snapshot.windows;
-  if (!first || !second || snapshot.provider !== 'antigravity') {
-    return [first, second];
+  if (snapshot.provider === 'antigravity') {
+    const applicable = snapshot.windows.filter((w) => !w.disabled).sort((a, b) => b.utilization - a.utilization);
+    return [applicable[0], applicable[1]];
   }
-
-  const firstReset = first.reset_countdown_secs ?? Number.POSITIVE_INFINITY;
-  const secondReset = second.reset_countdown_secs ?? Number.POSITIVE_INFINITY;
-
-  return secondReset < firstReset ? [second, first] : [first, second];
+  return [snapshot.windows[0], snapshot.windows[1]];
 };
 
 export const windowValueLabel = (window?: UsageWindow) => {

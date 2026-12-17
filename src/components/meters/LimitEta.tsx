@@ -27,7 +27,7 @@ export const isLimitImminent = (forecast?: WindowForecast) =>
   Boolean(forecast?.will_hit_before_reset && forecast.eta_to_full_secs != null && forecast.utilization < 100);
 
 export const forecastFor = (forecasts: WindowForecast[] | undefined, window?: UsageWindow) =>
-  window ? forecasts?.find((f) => f.window_type === window.window_type) : undefined;
+  window ? forecasts?.find((f) => f.window_type === window.window_type && (f.quota_id ?? null) === (window.quota_id ?? null) && (f.group ?? null) === (window.group ?? null) && (f.account_id ?? null) === (window.account_id ?? null)) : undefined;
 
 const LimitEta = ({ forecast, className, replacesReset = false, resetsAt }: LimitEtaProps) => {
   const reset = <ResetCountdown resetsAt={resetsAt} className={className} />;

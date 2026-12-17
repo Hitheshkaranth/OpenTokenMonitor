@@ -401,6 +401,7 @@ pub fn scan_claude_model_daily_usage() -> Vec<ClaudeModelDailyUsagePoint> {
     guard.claude_model_daily()
 }
 
+#[allow(dead_code)] // Retained for local token analytics; subscription quotas are separate.
 pub fn scan_antigravity_daily_usage() -> Vec<AntigravityDailyUsagePoint> {
     let cache = ANTIGRAVITY_CACHE.get_or_init(|| Mutex::new(AntigravityScannerCache::default()));
     let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -1728,6 +1729,7 @@ impl AntigravityScannerCache {
         self.files.retain(|k, _| keep.contains(k));
     }
 
+    #[allow(dead_code)] // Supports local token analytics, never subscription quota estimates.
     fn antigravity_daily(&self) -> Vec<AntigravityDailyUsagePoint> {
         let mut merged = HashMap::<String, AntigravityDailyUsagePoint>::new();
         for file in self.files.values() {

@@ -36,7 +36,8 @@ fn refresh_locks() -> &'static HashMap<ProviderId, tokio::sync::Mutex<()>> {
 
 /// A live snapshot this recent is worth reusing rather than re-fetching.
 fn is_fresh_live(snapshot: &UsageSnapshot) -> bool {
-    !matches!(snapshot.source, DataSource::LocalLog)
+    !snapshot.stale
+        && !matches!(snapshot.source, DataSource::LocalLog)
         && (Utc::now() - snapshot.fetched_at) < Duration::seconds(COALESCE_WINDOW_SECS)
 }
 
@@ -70,7 +71,24 @@ pub async fn refresh_provider(
         }
     }
 
-    let snapshot = provider_impl.fetch_usage(ctx).await?;
+    let snapshot = match provider_impl.fetch_usage(ctx).await {
+        Ok(snapshot) => snapshot,
+        Err(err) if provider == ProviderId::Antigravity => {
+            // A verified quota remains useful across application restarts, but
+            // must never be presented as a current reading after a failure.
+            match store.get_snapshot(provider)? {
+                Some(mut previous)
+                    if matches!(previous.provenance, DataProvenance::Official)
+                        && !previous.windows.is_empty() =>
+                {
+                    previous.stale = true;
+                    previous
+                }
+                _ => return Err(err),
+            }
+        }
+        Err(err) => return Err(err),
+    };
     if matches!(snapshot.source, DataSource::LocalLog)
         && matches!(snapshot.provenance, DataProvenance::DerivedLocal)
     {

@@ -267,8 +267,8 @@ pub struct UsageSnapshot {
 
 impl UsageSnapshot {
     /// The one or two windows for compact displays. Grouped quotas give each
-    /// group's tightest enabled window, most constrained first; everything else
-    /// keeps provider order. Mirrors `displayWindows` in the frontend.
+    /// group's tightest enabled window, most constrained first (or the two
+    /// tightest when there is a single group); everything else keeps provider order. Mirrors `displayWindows` in the frontend.
     pub fn headline_windows(&self) -> Vec<&UsageWindow> {
         if !self.windows.iter().any(|w| w.group.is_some()) {
             return self.windows.iter().take(2).collect();
@@ -276,6 +276,10 @@ impl UsageSnapshot {
         let mut sorted: Vec<&UsageWindow> = self.windows.iter().filter(|w| !w.disabled).collect();
         sorted.sort_by(|a, b| b.utilization.total_cmp(&a.utilization));
         let mut out: Vec<&UsageWindow> = Vec::new();
+        if sorted.iter().all(|w| w.group == sorted[0].group) {
+            sorted.truncate(2);
+            return sorted;
+        }
         for window in sorted {
             if out.len() < 2 && !out.iter().any(|w| w.group == window.group) {
                 out.push(window);
@@ -294,6 +298,9 @@ pub struct CostEntry {
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
     pub cache_write_tokens: u64,
+    /// Part of `cache_write_tokens` written with a 1-hour lifetime (Claude).
+    #[serde(default)]
+    pub cache_write_1h_tokens: u64,
     pub estimated_cost_usd: f64,
 }
 

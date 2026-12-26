@@ -22,6 +22,7 @@ pub fn cost_history(days: u32) -> Vec<CostEntry> {
             output_tokens: p.output_tokens,
             cache_read_tokens: p.cache_read_input_tokens,
             cache_write_tokens: p.cache_creation_input_tokens,
+            cache_write_1h_tokens: p.cache_creation_1h_input_tokens,
             estimated_cost_usd: p.cost_usd,
         })
         .collect()

@@ -37,17 +37,14 @@ export const displayWindows = (snapshot?: UsageSnapshot): [UsageWindow | undefin
   if (!snapshot) return [undefined, undefined];
 
   // Grouped quotas (Antigravity CLI): show each group's tightest usable window,
-  // most constrained group first.
+  // most constrained first, or the two tightest when there is a single group.
   if (hasQuotaGroups(snapshot)) {
-    const tightest = new Map<string, UsageWindow>();
-    for (const window of snapshot.windows) {
-      if (window.disabled) continue;
-      const group = window.group ?? '';
-      const current = tightest.get(group);
-      if (!current || window.utilization > current.utilization) tightest.set(group, window);
-    }
-    const [first, second] = [...tightest.values()].sort((a, b) => b.utilization - a.utilization);
-    return [first, second];
+    const usable = snapshot.windows
+      .filter((w) => !w.disabled)
+      .sort((a, b) => b.utilization - a.utilization);
+    const [first] = usable;
+    if (!first) return [undefined, undefined];
+    return [first, usable.find((w) => w.group !== first.group) ?? usable[1]];
   }
 
   const [first, second] = snapshot.windows;

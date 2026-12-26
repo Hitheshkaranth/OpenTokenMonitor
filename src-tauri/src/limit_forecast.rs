@@ -132,7 +132,7 @@ fn least_squares_slope(samples: &[&HistorySample]) -> Option<f64> {
         num += dt * (s.utilization - mean_u);
         den += dt * dt;
     }
-    (den > 0.0).then(|| num / den)
+    (den > 0.0).then_some(num / den)
 }
 
 /// Forecast every window of every snapshot that has recorded history.

@@ -453,9 +453,16 @@ mod tests {
             w
         })
         .collect();
+        let mut single = s.clone();
         let badges = build_badges(TrayTitleMode::Percent, &[s]);
         assert_eq!(badges[0].primary, 70.0);
         assert_eq!(badges[0].secondary, Some(40.0));
+
+        // A single group shows both of its windows.
+        single.windows.truncate(2);
+        let badges = build_badges(TrayTitleMode::Percent, &[single]);
+        assert_eq!(badges[0].primary, 40.0);
+        assert_eq!(badges[0].secondary, Some(10.0));
     }
     use crate::usage::models::{
         DataProvenance, DataSource, UsageUnit, UsageWindow, WindowAccuracy, WindowType,

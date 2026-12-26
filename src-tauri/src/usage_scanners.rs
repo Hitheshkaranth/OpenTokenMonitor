@@ -114,6 +114,9 @@ pub struct ClaudeModelDailyUsagePoint {
     pub input_tokens: u64,
     pub cache_read_input_tokens: u64,
     pub cache_creation_input_tokens: u64,
+    /// Part of `cache_creation_input_tokens` written with a 1-hour lifetime.
+    #[serde(default)]
+    pub cache_creation_1h_input_tokens: u64,
     pub output_tokens: u64,
     pub total_tokens: u64,
     pub cost_usd: f64,
@@ -190,6 +193,7 @@ struct ClaudeStreamEntry {
     input: u64,
     cache_read: u64,
     cache_create: u64,
+    cache_create_1h: u64,
     output: u64,
     cost: f64,
     day: String,
@@ -1659,6 +1663,9 @@ impl ClaudeScannerCache {
                 slot.cache_creation_input_tokens = slot
                     .cache_creation_input_tokens
                     .saturating_add(point.cache_creation_input_tokens);
+                slot.cache_creation_1h_input_tokens = slot
+                    .cache_creation_1h_input_tokens
+                    .saturating_add(point.cache_creation_1h_input_tokens);
                 slot.output_tokens = slot.output_tokens.saturating_add(point.output_tokens);
                 slot.total_tokens = slot.total_tokens.saturating_add(point.total_tokens);
                 slot.cost_usd += point.cost_usd;
@@ -1672,6 +1679,9 @@ impl ClaudeScannerCache {
                 slot.cache_creation_input_tokens = slot
                     .cache_creation_input_tokens
                     .saturating_sub(d.cache_create);
+                slot.cache_creation_1h_input_tokens = slot
+                    .cache_creation_1h_input_tokens
+                    .saturating_sub(d.cache_create_1h);
                 slot.output_tokens = slot.output_tokens.saturating_sub(d.output);
                 slot.total_tokens = slot.total_tokens.saturating_sub(stream_entry_total(d));
                 slot.cost_usd = (slot.cost_usd - d.cost).max(0.0);
@@ -2007,6 +2017,10 @@ fn parse_claude_file_incremental(path: &Path, cache: &mut ClaudeFileCache) {
         let input = pick_first_u64(usage, &[&["input_tokens"]]).unwrap_or(0);
         let cache_read = pick_first_u64(usage, &[&["cache_read_input_tokens"]]).unwrap_or(0);
         let cache_create = pick_first_u64(usage, &[&["cache_creation_input_tokens"]]).unwrap_or(0);
+        let cache_create_1h =
+            pick_first_u64(usage, &[&["cache_creation", "ephemeral_1h_input_tokens"]])
+                .unwrap_or(0)
+                .min(cache_create);
         let output = pick_first_u64(usage, &[&["output_tokens"]]).unwrap_or(0);
         if input == 0 && cache_read == 0 && cache_create == 0 && output == 0 {
             continue;
@@ -2022,7 +2036,8 @@ fn parse_claude_file_incremental(path: &Path, cache: &mut ClaudeFileCache) {
         )
         .unwrap_or_default();
         let model_norm = normalize_claude_model(&model);
-        let cost = claude_cost_usd(&model_norm, input, cache_read, cache_create, output);
+        let cost = claude_cost_usd(&model_norm, input, cache_read, cache_create, output)
+            + claude_1h_write_surcharge_usd(&model_norm, cache_create_1h);
         let total = input.saturating_add(cache_create).saturating_add(output);
         let day = day_from_json_or_now(&json);
 
@@ -2087,6 +2102,9 @@ fn parse_claude_file_incremental(path: &Path, cache: &mut ClaudeFileCache) {
                     md.cache_creation_input_tokens = md
                         .cache_creation_input_tokens
                         .saturating_sub(prev.cache_create);
+                    md.cache_creation_1h_input_tokens = md
+                        .cache_creation_1h_input_tokens
+                        .saturating_sub(prev.cache_create_1h);
                     md.output_tokens = md.output_tokens.saturating_sub(prev.output);
                     md.total_tokens = md.total_tokens.saturating_sub(prev_total);
                     md.cost_usd -= prev.cost;
@@ -2098,6 +2116,7 @@ fn parse_claude_file_incremental(path: &Path, cache: &mut ClaudeFileCache) {
                     input,
                     cache_read,
                     cache_create,
+                    cache_create_1h,
                     output,
                     cost,
                     day: day.clone(),
@@ -2153,6 +2172,9 @@ fn parse_claude_file_incremental(path: &Path, cache: &mut ClaudeFileCache) {
         model_daily.cache_creation_input_tokens = model_daily
             .cache_creation_input_tokens
             .saturating_add(cache_create);
+        model_daily.cache_creation_1h_input_tokens = model_daily
+            .cache_creation_1h_input_tokens
+            .saturating_add(cache_create_1h);
         model_daily.output_tokens = model_daily.output_tokens.saturating_add(output);
         model_daily.total_tokens = model_daily.total_tokens.saturating_add(total);
         model_daily.cost_usd += cost;
@@ -2386,7 +2408,7 @@ fn collect_jsonl_recursive(root: &Path, out: &mut Vec<PathBuf>) {
 // Cost computations moved to `crate::pricing` so all rate tables live in one
 // place. The thin wrappers below preserve the existing call signatures used
 // by the scanners above.
-use crate::pricing::{claude_cost_usd, codex_cost_usd};
+use crate::pricing::{claude_1h_write_surcharge_usd, claude_cost_usd, codex_cost_usd};
 
 /// Normalize an OpenAI/Codex model id.
 ///
@@ -2638,11 +2660,29 @@ mod tests {
     }
 
     #[test]
+    fn claude_one_hour_cache_writes_are_priced_and_deduped() {
+        let dir = temp_dir("claude-1h-writes");
+        let path = dir.join("s.jsonl");
+        let line = r#"{"type":"assistant","timestamp":"2026-12-20T10:00:00Z","requestId":"r1","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":1000000,"cache_creation":{"ephemeral_5m_input_tokens":400000,"ephemeral_1h_input_tokens":600000},"output_tokens":0}}}"#;
+        // Same message twice: the second streaming chunk must replace the first.
+        std::fs::write(&path, format!("{line}\n{line}\n")).unwrap();
+        let mut cache = ClaudeFileCache::default();
+        parse_claude_file_incremental(&path, &mut cache);
+        let point = cache.contribution.daily_by_model.values().next().unwrap();
+        assert_eq!(point.cache_creation_input_tokens, 1_000_000);
+        assert_eq!(point.cache_creation_1h_input_tokens, 600_000);
+        // 400k at $5/M + 600k at $8/M
+        assert!((point.cost_usd - 6.8).abs() < 1e-9, "{}", point.cost_usd);
+        let _ = remove_dir_all(dir);
+    }
+
+    #[test]
     fn claude_aggregates_dedupe_messages_across_files() {
         let entry = ClaudeStreamEntry {
             input: 100,
             cache_read: 10,
             cache_create: 5,
+            cache_create_1h: 0,
             output: 50,
             cost: 1.0,
             day: "2026-01-01".into(),

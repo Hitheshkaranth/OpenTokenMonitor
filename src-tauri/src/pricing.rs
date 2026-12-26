@@ -48,8 +48,8 @@ use crate::usage::models::ProviderId;
 ///
 /// Anthropic's convention is a 5-minute cache write at 1.25× input and a cache
 /// read at 0.1× input. Newer models read cheaper: 0.05× on Opus / Sonnet 5.5+
-/// and 0.025× on Fable / Mythos 5.1+. 1-hour cache writes bill at 2× input, but
-/// the scanners don't separate them, so they are undercounted here.
+/// and 0.025× on Fable / Mythos 5.1+. The tuple's cache-write rate is the
+/// 5-minute one; [`claude_1h_write_surcharge_usd`] adds the rest for 1-hour writes.
 ///
 /// Tiers (Dec 2026):
 /// - Fable / Mythos 5.2              →  $8 / $40 (cache read $0.20)
@@ -178,6 +178,14 @@ pub fn claude_cost_usd(
         + per_million(cache_read, read_per_m)
         + per_million(cache_create, create_per_m)
         + per_million(output, out_per_m)
+}
+
+/// Extra cost of cache writes kept for an hour. They bill at 2× input, while
+/// [`claude_cost_usd`] prices every write at the 5-minute rate.
+pub fn claude_1h_write_surcharge_usd(model: &str, cache_create_1h: u64) -> f64 {
+    claude_rates(model)
+        .map(|(input, _, write, _)| per_million(cache_create_1h, 2.0 * input - write))
+        .unwrap_or(0.0)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -755,6 +763,15 @@ mod tests {
             antigravity_rates("antigravity-4-neon", DAY),
             (3.00, 0.15, 15.00)
         );
+    }
+
+    #[test]
+    fn one_hour_cache_writes_bill_at_twice_input() {
+        // Opus 5.5: $4 input, $5 for a 5-minute write, $8 for a 1-hour write.
+        let cost = claude_cost_usd("claude-opus-5-5", 0, 0, M, 0)
+            + claude_1h_write_surcharge_usd("claude-opus-5-5", M);
+        assert!((cost - 8.0).abs() < 1e-9);
+        assert_eq!(claude_1h_write_surcharge_usd("unknown-model", M), 0.0);
     }
 
     #[test]

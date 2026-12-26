@@ -151,6 +151,8 @@ export interface CostEntry {
   output_tokens: number;
   cache_read_tokens: number;
   cache_write_tokens: number;
+  // Part of cache_write_tokens written with a 1-hour lifetime.
+  cache_write_1h_tokens?: number;
   estimated_cost_usd: number;
 }
 

@@ -111,7 +111,7 @@ impl UsageStore {
     /// means a build carrying the new version constant but not yet the new step
     /// marks the work done without doing it, stranding the database.
     fn migrate(&self) -> Result<(), String> {
-        const LATEST_VERSION: i64 = 5;
+        const LATEST_VERSION: i64 = 6;
 
         let conn = self
             .conn
@@ -230,6 +230,28 @@ impl UsageStore {
                 COMMIT;",
             )
             .map_err(|e| e.to_string())?;
+        }
+
+        if version < 6 {
+            // v6 — 1-hour Claude cache writes cost more than 5-minute ones. Old
+            // rows start at 0 and are refilled by the first full log rescan.
+            let exists: bool = conn
+                .query_row(
+                    "SELECT COUNT(*) > 0 FROM pragma_table_info('cost_entries')
+                      WHERE name = 'cache_write_1h_tokens'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if !exists {
+                conn.execute_batch(
+                    "ALTER TABLE cost_entries
+                       ADD COLUMN cache_write_1h_tokens INTEGER NOT NULL DEFAULT 0",
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            conn.execute_batch("PRAGMA user_version = 6")
+                .map_err(|e| e.to_string())?;
         }
 
         debug_assert_eq!(
@@ -436,13 +458,14 @@ impl UsageStore {
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         for entry in entries {
             tx.execute(
-                "INSERT INTO cost_entries(day, provider, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, estimated_cost_usd)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                "INSERT INTO cost_entries(day, provider, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cache_write_1h_tokens, estimated_cost_usd)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT(day, provider, model) DO UPDATE SET
                     input_tokens=excluded.input_tokens,
                     output_tokens=excluded.output_tokens,
                     cache_read_tokens=excluded.cache_read_tokens,
                     cache_write_tokens=excluded.cache_write_tokens,
+                    cache_write_1h_tokens=excluded.cache_write_1h_tokens,
                     estimated_cost_usd=excluded.estimated_cost_usd",
                 params![
                     entry.date,
@@ -452,6 +475,7 @@ impl UsageStore {
                     entry.output_tokens,
                     entry.cache_read_tokens,
                     entry.cache_write_tokens,
+                    entry.cache_write_1h_tokens,
                     entry.estimated_cost_usd
                 ],
             )
@@ -476,7 +500,7 @@ impl UsageStore {
             .map_err(|_| "store lock poisoned".to_string())?;
         let mut stmt = conn
             .prepare(
-                "SELECT day, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, estimated_cost_usd
+                "SELECT day, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, estimated_cost_usd, cache_write_1h_tokens
                  FROM cost_entries
                  WHERE provider = ?1 AND day >= ?2
                  ORDER BY day DESC, model ASC",
@@ -500,6 +524,7 @@ impl UsageStore {
                 output_tokens: row.get(3).map_err(|e| e.to_string())?,
                 cache_read_tokens: row.get(4).map_err(|e| e.to_string())?,
                 cache_write_tokens: row.get(5).map_err(|e| e.to_string())?,
+                cache_write_1h_tokens: row.get(7).map_err(|e| e.to_string())?,
                 estimated_cost_usd: row.get(6).map_err(|e| e.to_string())?,
             };
             entry.estimated_cost_usd = current_cost(&entry);
@@ -616,7 +641,7 @@ impl UsageStore {
             .map_err(|_| "store lock poisoned".to_string())?;
         let mut stmt = conn
             .prepare(
-                "SELECT day, model, input_tokens, cache_read_tokens, cache_write_tokens, estimated_cost_usd, output_tokens
+                "SELECT day, model, input_tokens, cache_read_tokens, cache_write_tokens, estimated_cost_usd, output_tokens, cache_write_1h_tokens
                  FROM cost_entries
                  WHERE provider = ?1 AND day >= ?2",
             )
@@ -645,6 +670,7 @@ impl UsageStore {
             let read: u64 = row.get(3).map_err(|e| e.to_string())?;
             let write: u64 = row.get(4).map_err(|e| e.to_string())?;
             let output: u64 = row.get(6).map_err(|e| e.to_string())?;
+            let write_1h: u64 = row.get(7).map_err(|e| e.to_string())?;
             let stored_cost: f64 = row.get(5).map_err(|e| e.to_string())?;
             let cost = current_cost(&CostEntry {
                 date: day.clone(),
@@ -654,12 +680,23 @@ impl UsageStore {
                 output_tokens: output,
                 cache_read_tokens: read,
                 cache_write_tokens: write,
+                cache_write_1h_tokens: write_1h,
                 estimated_cost_usd: stored_cost,
             });
             let Ok(date) = chrono::NaiveDate::parse_from_str(&day, "%Y-%m-%d") else {
                 continue;
             };
-            let rates = crate::pricing::cache_rates(provider, &model, &day);
+            // Blend in the dearer 1-hour writes so savings and break-even match cost.
+            let rates = crate::pricing::cache_rates(provider, &model, &day).map(
+                |(r_in, r_read, r_write)| {
+                    let share = if claude && write > 0 {
+                        write_1h.min(write) as f64 / write as f64
+                    } else {
+                        0.0
+                    };
+                    (r_in, r_read, r_write + (2.0 * r_in - r_write) * share)
+                },
+            );
             let prompt = if cache_beside_input {
                 input.saturating_add(read).saturating_add(write)
             } else {
@@ -695,18 +732,16 @@ impl UsageStore {
             }
         }
 
-        let rates_per_m = (rated_tokens > 0.0).then(|| {
-            (
-                w_in / rated_tokens,
-                w_read / rated_tokens,
-                w_write / rated_tokens,
-            )
-        });
+        let rates_per_m = (rated_tokens > 0.0).then_some((
+            w_in / rated_tokens,
+            w_read / rated_tokens,
+            w_write / rated_tokens,
+        ));
         Ok(CacheInsights {
             provider,
             month_cost_usd: month_cost,
             month_uncached_cost_usd: month_uncached,
-            hit_ratio_7d: (prompt_7d > 0).then(|| hits as f64 / prompt_7d as f64),
+            hit_ratio_7d: (prompt_7d > 0).then_some(hits as f64 / prompt_7d as f64),
             break_even_hit_ratio: rates_per_m
                 .map(|(i, r, w)| crate::pricing::cache_break_even_ratio(i, r, w)),
             daily_prompt_tokens_7d: daily.to_vec(),
@@ -747,7 +782,11 @@ fn current_cost(e: &CostEntry) -> f64 {
     let (model, input, read) = (e.model.as_str(), e.input_tokens, e.cache_read_tokens);
     match e.provider {
         ProviderId::Claude if pricing::claude_rates(model).is_some() => {
+            // An older build sharing the database can rewrite the total without
+            // the 1-hour part, so never let the part exceed it.
+            let write_1h = e.cache_write_1h_tokens.min(e.cache_write_tokens);
             pricing::claude_cost_usd(model, input, read, e.cache_write_tokens, e.output_tokens)
+                + pricing::claude_1h_write_surcharge_usd(model, write_1h)
         }
         ProviderId::Codex if pricing::codex_rates(model).is_some() => {
             // Rows hold uncached input; codex_cost_usd expects the total.
@@ -793,6 +832,7 @@ mod tests {
             output_tokens: 5,
             cache_read_tokens: 0,
             cache_write_tokens: 0,
+            cache_write_1h_tokens: 0,
             estimated_cost_usd: 1.0,
         };
 
@@ -875,6 +915,7 @@ mod tests {
             output_tokens: 50,
             cache_read_tokens: 200,
             cache_write_tokens: 0,
+            cache_write_1h_tokens: 0,
             estimated_cost_usd: 1.0,
         };
         store
@@ -911,6 +952,7 @@ mod tests {
             output_tokens,
             cache_read_tokens: 0,
             cache_write_tokens: 0,
+            cache_write_1h_tokens: 0,
             estimated_cost_usd: cost,
         }
     }
@@ -1119,6 +1161,45 @@ mod tests {
     }
 
     #[test]
+    fn migration_v6_adds_one_hour_writes_to_an_old_database() {
+        let store = temp_store("migration-v6");
+        {
+            let conn = store.conn.lock().unwrap();
+            conn.execute_batch(
+                "ALTER TABLE cost_entries DROP COLUMN cache_write_1h_tokens;
+                 PRAGMA user_version = 3;",
+            )
+            .unwrap();
+        }
+        store.migrate().unwrap();
+        let mut row = CostEntry {
+            date: days_ago(0),
+            provider: ProviderId::Claude,
+            model: "claude-opus-5-5".into(),
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 1_000_000,
+            cache_write_1h_tokens: 600_000,
+            estimated_cost_usd: 0.0,
+        };
+        store.save_cost_entries(&[row.clone()]).unwrap();
+        let cost = |s: &UsageStore| {
+            s.get_cost_history(ProviderId::Claude, 1).unwrap()[0].estimated_cost_usd
+        };
+        assert!((cost(&store) - 6.8).abs() < 1e-9);
+        let today = chrono::Utc::now().date_naive();
+        let ci = store.get_cache_insights(ProviderId::Claude, today).unwrap();
+        // The same 1M tokens uncached cost $4.
+        assert!((ci.month_cost_usd - 6.8).abs() < 1e-9);
+        assert!((ci.month_uncached_cost_usd - 4.0).abs() < 1e-9);
+        // A 1-hour count larger than the total is capped.
+        row.cache_write_1h_tokens = 5_000_000;
+        store.save_cost_entries(&[row]).unwrap();
+        assert!((cost(&store) - 8.0).abs() < 1e-9);
+    }
+
+    #[test]
     fn quota_history_prunes_rows_older_than_30_days() {
         let store = temp_store("quota-prune");
         for (age, utilization) in [(40 * 24 * 3600, 5.0), (0, 7.0)] {
@@ -1218,6 +1299,7 @@ mod tests {
             output_tokens: 5,
             cache_read_tokens: 0,
             cache_write_tokens: 0,
+            cache_write_1h_tokens: 0,
             estimated_cost_usd: 1.0,
         };
         // Simulate an older build writing a collapsed key after migrations ran.
@@ -1230,7 +1312,7 @@ mod tests {
         {
             let conn = store.conn.lock().unwrap();
             conn.execute(
-                "INSERT INTO cost_entries VALUES ('2026-09-04','gemini','g',1,1,0,0,1.0)",
+                "INSERT INTO cost_entries VALUES ('2026-09-04','gemini','g',1,1,0,0,1.0,0)",
                 [],
             )
             .unwrap();
@@ -1270,6 +1352,7 @@ mod tests {
             output_tokens: 0,
             cache_read_tokens: read,
             cache_write_tokens: write,
+            cache_write_1h_tokens: 0,
             estimated_cost_usd: cost,
         };
         store

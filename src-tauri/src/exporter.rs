@@ -434,6 +434,7 @@ mod tests {
                     total_tokens: 1800,
                     estimated_cost_usd: 1.2345,
                     cache_savings_usd: 0.0,
+                    price_status: Default::default(),
                 },
                 ModelBreakdownEntry {
                     provider: ProviderId::Codex,
@@ -446,6 +447,7 @@ mod tests {
                     total_tokens: 35,
                     estimated_cost_usd: 0.0,
                     cache_savings_usd: 0.0,
+                    price_status: Default::default(),
                 },
             ],
         }

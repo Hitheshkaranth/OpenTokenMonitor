@@ -336,6 +336,8 @@ The backend is authoritative for persisted usage data.
 - Backend SQLite is the durable store.
 - Provider modules are the only layer that should know how Claude, Codex, or Antigravity are fetched.
 
+Antigravity prefers the installed `agy usage --json` CLI and parses quota buckets from `command.data.groups[].buckets[]`. The language-server source remains a compatibility fallback. Every quota-history, forecast and alert identity includes provider, optional account, model group, bucket ID and window duration; same-duration Gemini and Claude/GPT buckets must never share history. Disabled and exhausted buckets remain distinct states. Local Antigravity log parsing reports token analytics only and does not synthesize subscription quota consumption. The quota-history schema migration leaves legacy duration-only samples intact and unattributed.
+
 This separation matters because it keeps provider quirks out of the React tree.
 
 ## 6. Common Change Paths

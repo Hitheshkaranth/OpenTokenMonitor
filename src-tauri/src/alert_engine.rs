@@ -16,7 +16,7 @@ use crate::alerts::{format_window_label, ThresholdConfig};
 use crate::budgets;
 use crate::limit_forecast::{self, LOOKBACK_SECS};
 use crate::notifications::show_notification;
-use crate::usage::models::{AlertSeverity, ProviderId, UsageSnapshot, WindowType};
+use crate::usage::models::{AlertSeverity, ProviderId, UsageSnapshot};
 use crate::AppState;
 
 /// Pace warnings only fire when the projected time-to-full is this close.
@@ -33,7 +33,7 @@ pub struct NotifiedState {
     pub eta_notified: bool,
 }
 
-pub type AlertMemory = HashMap<(ProviderId, WindowType), NotifiedState>;
+pub type AlertMemory = HashMap<String, NotifiedState>;
 
 pub fn level_for(utilization: f64, t: &ThresholdConfig) -> u8 {
     match utilization {
@@ -143,17 +143,23 @@ pub fn evaluate(app: &AppHandle, snapshots: &[UsageSnapshot]) {
     let mut pending = Vec::<PendingNotification>::new();
 
     // Read history before taking the memory lock: the store has its own mutex.
-    let forecasts: HashMap<(ProviderId, WindowType), limit_forecast::WindowForecast> = snapshots
+    let forecasts: HashMap<String, limit_forecast::WindowForecast> = snapshots
         .iter()
-        .flat_map(|s| s.windows.iter().map(move |w| (s.provider, w.window_type)))
-        .filter_map(|(provider, window_type)| {
+        .filter(|s| !s.stale)
+        .flat_map(|s| {
+            s.windows
+                .iter()
+                .filter(|w| !w.disabled)
+                .map(move |w| (s.provider, w))
+        })
+        .filter_map(|(provider, window)| {
             let samples = state
                 .store
-                .get_snapshot_history(provider, window_type, now - LOOKBACK_SECS)
+                .get_quota_history(provider, window, now - LOOKBACK_SECS)
                 .ok()?;
             Some((
-                (provider, window_type),
-                limit_forecast::forecast_window(provider, window_type, &samples, now),
+                window.identity(provider),
+                limit_forecast::forecast_window(provider, window.window_type, &samples, now),
             ))
         })
         .collect();
@@ -167,17 +173,24 @@ pub fn evaluate(app: &AppHandle, snapshots: &[UsageSnapshot]) {
             for window in &snapshot.windows {
                 // Local-log estimates use invented limits and can be days old;
                 // never fire threshold or pace notifications on them.
-                if matches!(
-                    window.accuracy,
-                    crate::usage::models::WindowAccuracy::Approximate
-                ) {
+                if snapshot.stale
+                    || window.disabled
+                    || matches!(
+                        window.accuracy,
+                        crate::usage::models::WindowAccuracy::Approximate
+                    )
+                {
                     continue;
                 }
-                let key = (snapshot.provider, window.window_type);
+                let key = window.identity(snapshot.provider);
                 let resets_at = window.resets_at.map(|d| d.timestamp());
                 let (mut next, fired) =
                     decide(memory.get(&key).copied(), window.utilization, resets_at, &t);
-                let label = format_window_label(window.window_type);
+                let window_label = format_window_label(window.window_type);
+                let label = match window.group.as_deref() {
+                    Some(group) => format!("{group} {window_label}"),
+                    None => window_label.to_string(),
+                };
                 let name = provider_name(snapshot.provider);
 
                 if let (Some(severity), false) = (fired, snapshot.stale) {
@@ -263,6 +276,28 @@ mod tests {
         resets_at: Option<i64>,
     ) -> (NotifiedState, Option<AlertSeverity>) {
         decide(prev, u, resets_at, &t())
+    }
+
+    #[test]
+    fn same_duration_group_notifications_are_independent() {
+        use crate::usage::models::{UsageWindow, WindowType};
+        let mut gemini = UsageWindow::percent(WindowType::Weekly, 98.0, None, "");
+        gemini.quota_id = Some("gemini-weekly".into());
+        gemini.group = Some("Gemini".into());
+        let mut other = gemini.clone();
+        other.quota_id = Some("3p-weekly".into());
+        other.group = Some("Claude/GPT".into());
+        let mut memory = AlertMemory::new();
+        let key_a = gemini.identity(ProviderId::Antigravity);
+        let key_b = other.identity(ProviderId::Antigravity);
+        let (state, first) = step(memory.get(&key_a).copied(), 98.0, None);
+        memory.insert(key_a.clone(), state);
+        assert_eq!(first, Some(AlertSeverity::Critical));
+        assert_eq!(step(memory.get(&key_a).copied(), 98.0, None).1, None);
+        assert_eq!(
+            step(memory.get(&key_b).copied(), 98.0, None).1,
+            Some(AlertSeverity::Critical)
+        );
     }
 
     #[test]

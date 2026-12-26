@@ -110,14 +110,17 @@ pub fn build_badges(mode: TrayTitleMode, snapshots: &[UsageSnapshot]) -> Vec<Pro
         .filter_map(|provider| {
             let snapshot = snapshots.iter().find(|s| s.provider == provider)?;
             let primary = snapshot_percent(snapshot);
-            let secondary = snapshot.windows.get(1).map(|w| w.utilization);
-            let windows: Vec<String> = snapshot
-                .windows
+            let headline = snapshot.headline_windows();
+            let secondary = headline.get(1).map(|w| w.utilization);
+            let windows: Vec<String> = headline
                 .iter()
-                .take(2)
                 .map(|w| {
                     format!(
-                        "{} {:.0}%",
+                        "{}{} {:.0}%",
+                        w.group
+                            .as_ref()
+                            .map(|g| format!("{g} "))
+                            .unwrap_or_default(),
                         crate::alerts::format_window_label(w.window_type),
                         w.utilization
                     )
@@ -430,6 +433,30 @@ fn build_provider_icons(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn badge_uses_tightest_enabled_window_per_group() {
+        let mut s = snap(ProviderId::Antigravity, 10.0);
+        let base = s.windows[0].clone();
+        s.windows = [
+            ("Gemini", 10.0, false),
+            ("Gemini", 40.0, false),
+            ("Claude/GPT", 100.0, true),
+            ("Claude/GPT", 70.0, false),
+        ]
+        .into_iter()
+        .map(|(group, utilization, disabled)| {
+            let mut w = base.clone();
+            w.group = Some(group.into());
+            w.utilization = utilization;
+            w.disabled = disabled;
+            w
+        })
+        .collect();
+        let badges = build_badges(TrayTitleMode::Percent, &[s]);
+        assert_eq!(badges[0].primary, 70.0);
+        assert_eq!(badges[0].secondary, Some(40.0));
+    }
     use crate::usage::models::{
         DataProvenance, DataSource, UsageUnit, UsageWindow, WindowAccuracy, WindowType,
     };
@@ -439,6 +466,10 @@ mod tests {
         UsageSnapshot {
             provider,
             windows: vec![UsageWindow {
+                quota_id: None,
+                group: None,
+                account_id: None,
+                disabled: false,
                 window_type: WindowType::FiveHour,
                 utilization,
                 used: None,

@@ -29,6 +29,9 @@ const MIN_RATE_PER_HOUR: f64 = 0.1;
 pub struct WindowForecast {
     pub provider: ProviderId,
     pub window_type: WindowType,
+    pub quota_id: Option<String>,
+    pub group: Option<String>,
+    pub account_id: Option<String>,
     /// Latest utilization, percent.
     pub utilization: f64,
     /// Fitted burn rate in percentage points per hour.
@@ -104,6 +107,9 @@ pub fn forecast_window(
     WindowForecast {
         provider,
         window_type,
+        quota_id: None,
+        group: None,
+        account_id: None,
         utilization,
         rate_per_hour,
         eta_to_full_secs,
@@ -138,22 +144,23 @@ pub fn forecasts_for_snapshots(
     let mut out = Vec::new();
     for snapshot in snapshots {
         for window in &snapshot.windows {
-            let Ok(samples) = store.get_snapshot_history(
-                snapshot.provider,
-                window.window_type,
-                now_unix - LOOKBACK_SECS,
-            ) else {
+            if snapshot.stale || window.disabled {
+                continue;
+            }
+            let Ok(samples) =
+                store.get_quota_history(snapshot.provider, window, now_unix - LOOKBACK_SECS)
+            else {
                 continue;
             };
             if samples.is_empty() {
                 continue;
             }
-            out.push(forecast_window(
-                snapshot.provider,
-                window.window_type,
-                &samples,
-                now_unix,
-            ));
+            let mut forecast =
+                forecast_window(snapshot.provider, window.window_type, &samples, now_unix);
+            forecast.quota_id = window.quota_id.clone();
+            forecast.group = window.group.clone();
+            forecast.account_id = window.account_id.clone();
+            out.push(forecast);
         }
     }
     out

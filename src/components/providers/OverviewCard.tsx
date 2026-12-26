@@ -11,7 +11,7 @@ import {
   UsageSnapshot,
 } from '@/types';
 import { getProviderAccessState, providerAccessDotClass } from '@/utils/providerAccess';
-import { displayWindows } from '@/utils/usageWindows';
+import { displayWindows, groupPrefix } from '@/utils/usageWindows';
 import { useUsageStore } from '@/stores/usageStore';
 import { formatUsd, todayCostUsd } from '@/utils/format';
 import { activateOnKey } from '@/components/glass/GlassPanel';
@@ -98,12 +98,12 @@ const OverviewCard = ({ provider, snapshot, trend, breakdown = [], alerts = [], 
 
         {/* Usage windows */}
         <div className="overview-card-windows">
-          {snapshot ? (
+          {snapshot && primary ? (
             <>
               <div className="overview-card-window">
                 <div className="overview-card-window-head">
-                  <span className="widget-provider-window-label">
-                    {widgetWindowLabel(primary?.window_type)}
+                  <span className={`widget-provider-window-label${primary?.group ? ' grouped' : ''}`}>
+                    {groupPrefix(primary)}{widgetWindowLabel(primary?.window_type)}
                   </span>
                   <span className="overview-card-pct" style={{ color: arcColor(primaryPct) }}>
                     {primaryPct.toFixed(0)}%
@@ -114,8 +114,8 @@ const OverviewCard = ({ provider, snapshot, trend, breakdown = [], alerts = [], 
               {secondaryPct != null && secondary && (
                 <div className="overview-card-window">
                   <div className="overview-card-window-head">
-                    <span className="widget-provider-window-label">
-                      {widgetWindowLabel(secondary?.window_type)}
+                    <span className={`widget-provider-window-label${secondary?.group ? ' grouped' : ''}`}>
+                      {groupPrefix(secondary)}{widgetWindowLabel(secondary?.window_type)}
                     </span>
                     <span className="overview-card-pct" style={{ color: arcColor(secondaryPct) }}>
                       {secondaryPct.toFixed(0)}%
@@ -144,7 +144,7 @@ const OverviewCard = ({ provider, snapshot, trend, breakdown = [], alerts = [], 
               <div className="overview-card-alerts">
                 {alerts.slice(0, 2).map((alert) => (
                   <span
-                    key={`${alert.window_type}-${alert.threshold_percent}`}
+                    key={`${alert.group ?? ''}-${alert.window_type}-${alert.threshold_percent}`}
                     className="overview-card-alert-badge"
                     style={{
                       color: severityColor[alert.severity],

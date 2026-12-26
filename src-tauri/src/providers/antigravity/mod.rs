@@ -1,3 +1,4 @@
+mod cli;
 mod descriptor;
 mod live_fetcher;
 
@@ -5,17 +6,13 @@ use async_trait::async_trait;
 use chrono::Utc;
 use std::cmp::Ordering;
 
-// Local-log fallback caps (placeholders; the live server supplies real limits).
-const ANTIGRAVITY_FIVE_HOUR_REQUEST_LIMIT: u64 = 50;
-const ANTIGRAVITY_CLI_DAILY_REQUEST_CAP: u64 = 200;
-
 use crate::providers::auth::{AuthKind, AuthState};
 use crate::providers::{FetchContext, ProviderDescriptor, UsageProvider};
 use crate::usage::models::{
     CostEntry, DataProvenance, DataSource, PlanInfo, ProviderHealth, ProviderId, ProviderStatus,
     UsageSnapshot, UsageUnit, UsageWindow, WindowType,
 };
-use crate::usage_scanners::{scan_antigravity_daily_usage, scan_antigravity_model_daily_usage};
+use crate::usage_scanners::scan_antigravity_model_daily_usage;
 
 pub struct AntigravityProvider {
     descriptor: ProviderDescriptor,
@@ -56,7 +53,7 @@ fn antigravity_installed() -> bool {
         .map(|d| d.join("Antigravity").exists() || d.join("Antigravity IDE").exists())
         .unwrap_or(false);
 
-    home_installed || local_installed || roaming_installed
+    home_installed || local_installed || roaming_installed || cli::executable().is_some()
 }
 
 #[async_trait]
@@ -70,6 +67,15 @@ impl UsageProvider for AntigravityProvider {
     }
 
     async fn fetch_usage(&self, _ctx: &FetchContext) -> Result<UsageSnapshot, String> {
+        // Cached CLI data only wins once the language server has failed too.
+        let stale_cli = match cli::fetch().await {
+            Ok(snapshot) if !snapshot.stale => return Ok(snapshot),
+            Ok(snapshot) => Some(snapshot),
+            Err(e) => {
+                tracing::debug!("[antigravity] CLI quota unavailable: {e}");
+                None
+            }
+        };
         match live_fetcher::fetch_quota().await {
             Ok(live) => {
                 tracing::info!(
@@ -137,46 +143,11 @@ impl UsageProvider for AntigravityProvider {
                 }
             }
             Err(e) => {
-                tracing::warn!("[antigravity] live fetch FAILED: {e}. Falling back to local logs.");
+                tracing::warn!("[antigravity] live fetch FAILED: {e}");
             }
         }
 
-        // Fallback: derive an approximate daily figure from local session logs.
-        let daily = scan_antigravity_daily_usage();
-        let today = Utc::now().format("%Y-%m-%d").to_string();
-        let daily_request_estimate = daily
-            .iter()
-            .find(|p| p.day == today)
-            .map(|p| p.total_tokens.min(ANTIGRAVITY_CLI_DAILY_REQUEST_CAP))
-            .unwrap_or(0);
-
-        Ok(UsageSnapshot {
-            provider: ProviderId::Antigravity,
-            windows: vec![
-                UsageWindow::approximate(
-                    WindowType::FiveHour,
-                    0,
-                    ANTIGRAVITY_FIVE_HOUR_REQUEST_LIMIT,
-                    None,
-                    UsageUnit::Requests,
-                    "Rolling model quota. Start the Antigravity CLI/IDE so the monitor can read live figures.",
-                ),
-                UsageWindow::approximate(
-                    WindowType::Daily,
-                    daily_request_estimate,
-                    ANTIGRAVITY_CLI_DAILY_REQUEST_CAP,
-                    None,
-                    UsageUnit::Requests,
-                    "Daily request cap for Antigravity CLI. Estimated from local session logs.",
-                ),
-            ],
-            credits: None,
-            plan: None,
-            fetched_at: Utc::now(),
-            source: DataSource::LocalLog,
-            provenance: DataProvenance::DerivedLocal,
-            stale: false,
-        })
+        stale_cli.ok_or_else(|| "Antigravity quota unavailable".to_string())
     }
 
     async fn fetch_cost_history(&self, _days: u32) -> Result<Vec<CostEntry>, String> {

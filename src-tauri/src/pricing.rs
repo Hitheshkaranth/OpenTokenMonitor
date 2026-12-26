@@ -9,7 +9,7 @@
 //! - OpenAI:     <https://developers.openai.com/api/docs/pricing>
 //! - Google AI:  <https://ai.google.dev/gemini-api/docs/pricing>
 //!
-//! Rates last reviewed: **2026-11**. Prices reflect the standard / ≤200K-context
+//! Rates last reviewed: **2026-12-26**. Prices reflect the standard / ≤200K-context
 //! tier; long-context surcharges are not tracked because we don't capture
 //! context size from local logs.
 //!
@@ -26,11 +26,15 @@
 //!
 //! ### Adding a new model
 //!
-//! 1. Add a row to the matching table (Claude / Codex / Antigravity).
+//! 1. Add a row to the matching table (Claude / Codex / Antigravity) and its id
+//!    to the matching `*_LISTED` array. Ids missing from that array still get a
+//!    family-tier guess where possible, but the UI marks them as estimated.
 //! 2. Confirm `normalize_*_model` in `usage_scanners.rs` preserves enough of the
 //!    id for the table to match it — those helpers strip vendor prefixes and
 //!    snapshot dates but deliberately keep version digits.
 //! 3. Update the model picker in any UI that shows per-model breakdowns.
+
+use serde::{Deserialize, Serialize};
 
 use crate::usage::models::ProviderId;
 
@@ -43,14 +47,18 @@ use crate::usage::models::ProviderId;
 /// Returned tuple: `(input, cache_read, cache_write, output)`.
 ///
 /// Anthropic's convention is a 5-minute cache write at 1.25× input and a cache
-/// read at 0.1× input. Claude Fable 5.1 is the one exception — its cache reads
-/// are $0.25/MTok (0.025×), not $1.00.
+/// read at 0.1× input. Newer models read cheaper: 0.05× on Opus / Sonnet 5.5+
+/// and 0.025× on Fable / Mythos 5.1+. 1-hour cache writes bill at 2× input, but
+/// the scanners don't separate them, so they are undercounted here.
 ///
-/// Tiers (Sept 2026):
-/// - Fable / Mythos 5.x     →  $10   / $50
-/// - Opus 5.5                       →  $4 / $20 (cache read $0.20)
+/// Tiers (Dec 2026):
+/// - Fable / Mythos 5.2              →  $8 / $40 (cache read $0.20)
+/// - Fable / Mythos 5.1              →  $10 / $50 (cache read $0.25)
+/// - Fable / Mythos 5                →  $10 / $50
+/// - Opus 5.5 / 5.6                  →  $4 / $20 (cache read $0.20)
 /// - Opus 4.5 / 4.6 / 4.7 / 4.8 / 5  →  $5 / $25
 /// - Opus 4 / 4.1 / 3 (legacy)       →  $15 / $75
+/// - Sonnet 5.5 / 5.6                →  $2 / $10 (cache read $0.10)
 /// - Sonnet 5                        →  $2 / $10
 /// - Sonnet 3.5 / 3.7 / 4 / 4.5 / 4.6 → $3 / $15
 /// - Haiku 5.5              →  $0.10 / $0.50 (≤100K prompt tier)
@@ -58,31 +66,37 @@ use crate::usage::models::ProviderId;
 /// - Haiku 3.5              →  $0.80 / $4
 /// - Haiku 3                →  $0.25 / $1.25
 ///
-/// Unrecognized ids return `None` so cost stays at $0 rather than being
+/// A version newer than this table gets its family's newest tier. Unrecognized
+/// families return `None` so cost stays at $0 rather than being
 /// silently attributed to the wrong tier.
 pub fn claude_rates(model: &str) -> Option<(f64, f64, f64, f64)> {
     let m = model.to_ascii_lowercase().replace('.', "-");
 
     // Rate constants, named so the ordering below reads as policy rather than
     // as a wall of magic numbers.
+    const FABLE_NEWEST: (f64, f64, f64, f64) = (8.00, 0.20, 10.00, 40.00);
     const FABLE_5_1: (f64, f64, f64, f64) = (10.00, 0.25, 12.50, 50.00);
     const FABLE: (f64, f64, f64, f64) = (10.00, 1.00, 12.50, 50.00);
-    const OPUS_5_5: (f64, f64, f64, f64) = (4.00, 0.20, 5.00, 20.00);
+    const OPUS_NEWEST: (f64, f64, f64, f64) = (4.00, 0.20, 5.00, 20.00);
     const OPUS_CURRENT: (f64, f64, f64, f64) = (5.00, 0.50, 6.25, 25.00);
     const OPUS_LEGACY: (f64, f64, f64, f64) = (15.00, 1.50, 18.75, 75.00);
-    const SONNET_CURRENT: (f64, f64, f64, f64) = (2.00, 0.20, 2.50, 10.00);
+    const SONNET_NEWEST: (f64, f64, f64, f64) = (2.00, 0.10, 2.50, 10.00);
+    const SONNET_5: (f64, f64, f64, f64) = (2.00, 0.20, 2.50, 10.00);
     const SONNET_LEGACY: (f64, f64, f64, f64) = (3.00, 0.30, 3.75, 15.00);
     const HAIKU_5_5: (f64, f64, f64, f64) = (0.10, 0.01, 0.125, 0.50);
     const HAIKU_CURRENT: (f64, f64, f64, f64) = (1.00, 0.10, 1.25, 5.00);
     const HAIKU_3_5: (f64, f64, f64, f64) = (0.80, 0.08, 1.00, 4.00);
     const HAIKU_3: (f64, f64, f64, f64) = (0.25, 0.03, 0.30, 1.25);
 
-    // Fable / Mythos share a tier and a price; 5.1 differs only on cache reads.
+    // Fable / Mythos share a tier and a price.
     if m.contains("fable") || m.contains("mythos") {
         if m.contains("5-1") {
             return Some(FABLE_5_1);
         }
-        return Some(FABLE);
+        if m.ends_with("-5") || m.ends_with("preview") {
+            return Some(FABLE);
+        }
+        return Some(FABLE_NEWEST);
     }
 
     // Claude 3.x used a `claude-3-<size>` / `claude-3-5-<size>` id shape, which
@@ -105,16 +119,14 @@ pub fn claude_rates(model: &str) -> Option<(f64, f64, f64, f64)> {
 
     if m.contains("opus") {
         // Opus 4.0 / 4.1 predate the November 2025 price cut and still bill at
-        // $15/$75. Everything at 4.5 and above — including versions newer than
-        // this table — is on the $5/$25 tier.
+        // $15/$75. 4.5 through 5 are $5/$25; 5.5 cut that to $4/$20.
         if m.contains("opus-4-0") || m.contains("opus-4-1") || m.ends_with("opus-4") {
             return Some(OPUS_LEGACY);
         }
-        // Opus 5.5 cut list price to $4/$20 and cache reads to $0.20.
-        if m.contains("opus-5-5") {
-            return Some(OPUS_5_5);
+        if m.contains("opus-4-") || m.ends_with("opus-5") {
+            return Some(OPUS_CURRENT);
         }
-        return Some(OPUS_CURRENT);
+        return Some(OPUS_NEWEST);
     }
 
     if m.contains("sonnet") {
@@ -126,7 +138,10 @@ pub fn claude_rates(model: &str) -> Option<(f64, f64, f64, f64)> {
         {
             return Some(SONNET_LEGACY);
         }
-        return Some(SONNET_CURRENT);
+        if m.ends_with("sonnet-5") {
+            return Some(SONNET_5);
+        }
+        return Some(SONNET_NEWEST);
     }
 
     if m.contains("haiku") {
@@ -173,16 +188,25 @@ pub fn claude_cost_usd(
 ///
 /// Returned tuple: `(input, cached_input, output)`.
 ///
-/// Tiers (Sept 2026, OpenAI public list):
+/// Tiers (Dec 2026, OpenAI public list, ≤272K-context tier):
+/// - gpt-6.2 / 6.3-astra → $8.00 / $0.40 / $40.00
 /// - gpt-6-astra    →  $10.00 / $1.00  / $50.00
-/// - gpt-6.1-sol    →  $2.00  / $0.10  / $10.00
+/// - gpt-6.1 / 6.2-sol → $2.00 / $0.10 / $10.00
 /// - gpt-6-sol      →  $2.00  / $0.20  / $10.00
+/// - gpt-6.1-terra  →  $1.00  / $0.05  / $5.00
 /// - gpt-6-luna     →  $0.10  / $0.01  / $0.50
-/// - gpt-5.6-sol    →  $4.00  / $0.40  / $20.00
+/// - gpt-6.2-cyber  →  $40.00 / $2.00  / $200.00
+/// - gpt-6-cyber    →  $20.00 / $2.00  / $100.00
+/// - gpt-5.6-sol    →  $5.00  / $0.50  / $30.00
+/// - gpt-5.5 / 5.6-cyber → $12.50 / $1.25 / $75.00
 /// - gpt-5.6-terra  →  $2.00  / $0.20  / $12.00
 /// - gpt-5.6-luna   →  $0.20  / $0.02  / $1.20
 /// - gpt-5.5-pro    →  $30.00 / $3.00  / $180.00
 /// - gpt-5.5        →  $5.00  / $0.50  / $30.00
+/// - gpt-5.4-pro    →  $30.00 / $3.00  / $180.00
+/// - gpt-5.4        →  $2.50  / $0.25  / $15.00
+/// - gpt-5.4-mini   →  $0.75  / $0.075 / $4.50
+/// - gpt-5.4-nano   →  $0.20  / $0.02  / $1.25
 /// - gpt-5.3-codex  →  $1.75  / $0.175 / $14.00
 /// - gpt-5.2-pro    →  $21.00 / $2.10  / $168.00
 /// - gpt-5.2        →  $1.75  / $0.175 / $14.00
@@ -201,18 +225,39 @@ pub fn claude_cost_usd(
 pub fn codex_rates(model: &str) -> Option<(f64, f64, f64)> {
     let m = model.to_ascii_lowercase();
 
-    // GPT-6 Sol / Luna (Sept 2026) and GPT-6.1 Sol. Standard ≤272K tier.
-    if m.contains("gpt-6") && m.contains("luna") {
-        return Some((0.10, 0.01, 0.50));
-    }
-    if m.contains("gpt-6.1") && m.contains("sol") {
-        return Some((2.00, 0.10, 10.00));
-    }
-    if m.contains("gpt-6") && m.contains("sol") {
-        return Some((2.00, 0.20, 10.00));
-    }
+    // GPT-6.x variants are named; point releases newer than the first are cheaper.
     if m.contains("gpt-6") {
-        return Some((10.00, 1.00, 50.00));
+        let first = m.contains("gpt-6-");
+        return Some(if m.contains("cyber") {
+            if first {
+                (20.00, 2.00, 100.00)
+            } else {
+                (40.00, 2.00, 200.00)
+            }
+        } else if m.contains("luna") {
+            (0.10, 0.01, 0.50)
+        } else if m.contains("terra") {
+            (1.00, 0.05, 5.00)
+        } else if m.contains("sol") {
+            (2.00, if first { 0.20 } else { 0.10 }, 10.00)
+        } else if first || m.ends_with("gpt-6") {
+            (10.00, 1.00, 50.00)
+        } else {
+            (8.00, 0.40, 40.00)
+        });
+    }
+
+    // GPT-5.4 has its own mini / nano prices, so match it before the generic ones.
+    if m.contains("gpt-5.4") {
+        return Some(if m.contains("nano") {
+            (0.20, 0.02, 1.25)
+        } else if m.contains("mini") {
+            (0.75, 0.075, 4.50)
+        } else if m.contains("pro") {
+            (30.00, 3.00, 180.00)
+        } else {
+            (2.50, 0.25, 15.00)
+        });
     }
 
     // Mini / nano variants of any GPT-5.x release (e.g. gpt-5.1-codex-mini)
@@ -225,10 +270,14 @@ pub fn codex_rates(model: &str) -> Option<(f64, f64, f64)> {
         return Some((0.25, 0.025, 2.00));
     }
 
+    if (m.contains("gpt-5.5") || m.contains("gpt-5.6")) && m.contains("cyber") {
+        return Some((12.50, 1.25, 75.00));
+    }
+
     // GPT-5.6 variants are named, not sized — match the name.
     if m.contains("gpt-5.6") {
         if m.contains("sol") {
-            return Some((4.00, 0.40, 20.00));
+            return Some((5.00, 0.50, 30.00));
         }
         if m.contains("terra") {
             return Some((2.00, 0.20, 12.00));
@@ -311,12 +360,15 @@ pub fn codex_cost_usd(model: &str, input: u64, cached_input: u64, output: u64) -
 
 /// Per-1M-token rates for Antigravity models, in USD.
 ///
-/// Returned tuple: `(input, cached_input, output)`. Google publishes a real
-/// cached-input rate per model (uniformly 0.1× today, but tabulated rather than
-/// derived so a future divergence is a one-line edit).
+/// Returned tuple: `(input, cached_input, output)`. `day` is the usage date
+/// (`YYYY-MM-DD`), because some rates change on a published date.
 ///
-/// Tiers (Sept 2026, ≤200K-context tier):
-/// - 3.6 / 3.7 / 3.8 Flash  →  $0.75  / $0.075  / $3.75
+/// Tiers (Dec 2026, ≤200K-context tier):
+/// - 4 Carbon               →  $4.00  / $0.20   / $20.00
+/// - 4 Neon                 →  $3.00  / $0.15   / $15.00
+/// - 4 Hydrogen / Helium    →  $1.50  / $0.075  / $7.50
+/// - 3.6 / 3.7 / 3.8 Flash  →  $0.75  / $0.075  / $3.75, doubling 2027-01-01
+/// - 3 Flash                →  $0.50  / $0.05   / $3.00
 /// - 3.5 Flash              →  $1.50  / $0.15   / $9.00
 /// - 3.5 Flash-Lite         →  $0.30  / $0.03   / $2.50
 /// - 3.1 Pro                →  $2.00  / $0.20   / $12.00
@@ -329,27 +381,40 @@ pub fn codex_cost_usd(model: &str, input: u64, cached_input: u64, output: u64) -
 /// - 1.5 Pro                →  $1.25  / $0.125  / $5.00
 /// - 1.5 Flash              →  $0.075 / $0.0075 / $0.30
 ///
-/// NOTE: the $0.75 input rate on 3.6/3.7/3.8 Flash is promotional and doubles to
-/// $1.50 on 2027-01-01. Revisit this table before then.
-///
 /// Unknown models fall back to the current Flash tier so we don't silently
 /// undercount usage for newly-released models.
-pub fn antigravity_rates(model: &str) -> (f64, f64, f64) {
+pub fn antigravity_rates(model: &str, day: &str) -> (f64, f64, f64) {
     let m = model.to_ascii_lowercase().replace('.', "-");
 
-    const FLASH_CURRENT: (f64, f64, f64) = (0.75, 0.075, 3.75);
+    // Google doubles the 3.6–3.8 Flash rates on 2027-01-01.
+    let flash_current = if day >= "2027-01-01" {
+        (1.50, 0.15, 7.50)
+    } else {
+        (0.75, 0.075, 3.75)
+    };
     const PRO_CURRENT: (f64, f64, f64) = (2.00, 0.20, 12.00);
+
+    // 4.x family: named, not sized.
+    if m.contains("carbon") {
+        return (4.00, 0.20, 20.00);
+    }
+    if m.contains("neon") {
+        return (3.00, 0.15, 15.00);
+    }
+    if m.contains("hydrogen") || m.contains("helium") {
+        return (1.50, 0.075, 7.50);
+    }
 
     // 3.x family (Antigravity era). Versioned rows first, then the generic
     // Pro/Flash catch-alls so an unreleased 3.9 still lands on the right tier.
     if m.contains("3-8") && m.contains("flash") {
-        return FLASH_CURRENT;
+        return flash_current;
     }
     if m.contains("3-7") && m.contains("flash") {
-        return FLASH_CURRENT;
+        return flash_current;
     }
     if m.contains("3-6") && m.contains("flash") {
-        return FLASH_CURRENT;
+        return flash_current;
     }
     // "flash-lite" must precede "flash" — it contains it.
     if m.contains("3-5") && m.contains("flash-lite") {
@@ -364,11 +429,14 @@ pub fn antigravity_rates(model: &str) -> (f64, f64, f64) {
     if m.contains("3-1") && m.contains("pro") {
         return PRO_CURRENT;
     }
+    if m.contains("3-flash") && !m.contains("lite") {
+        return (0.50, 0.05, 3.00);
+    }
     if m.contains("pro") && m.contains("-3") {
         return PRO_CURRENT;
     }
     if m.contains("flash") && m.contains("-3") {
-        return FLASH_CURRENT;
+        return flash_current;
     }
 
     // 2.5 family.
@@ -400,17 +468,161 @@ pub fn antigravity_rates(model: &str) -> (f64, f64, f64) {
 
     // Unknown / unspecified — use the current Flash tier rather than $0 so cost
     // estimates remain non-zero for novel model strings.
-    FLASH_CURRENT
+    flash_current
 }
 
 /// Compute Antigravity cost in USD, billing the cached portion at the model's
 /// published cached-input rate.
-pub fn antigravity_cost_usd(model: &str, input: u64, cached: u64, output: u64) -> f64 {
-    let (in_per_m, cached_per_m, out_per_m) = antigravity_rates(model);
+pub fn antigravity_cost_usd(model: &str, day: &str, input: u64, cached: u64, output: u64) -> f64 {
+    let (in_per_m, cached_per_m, out_per_m) = antigravity_rates(model, day);
     let non_cached = input.saturating_sub(cached);
     per_million(non_cached, in_per_m)
         + per_million(cached, cached_per_m)
         + per_million(output, out_per_m)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// New-model detection
+// ─────────────────────────────────────────────────────────────────────────────
+
+const CLAUDE_LISTED: &[&str] = &[
+    "fable-5",
+    "fable-5-1",
+    "fable-5-2",
+    "mythos-5",
+    "mythos-5-1",
+    "mythos-5-2",
+    "opus-4",
+    "opus-4-0",
+    "opus-4-1",
+    "opus-4-5",
+    "opus-4-6",
+    "opus-4-7",
+    "opus-4-8",
+    "opus-5",
+    "opus-5-5",
+    "opus-5-6",
+    "sonnet-4",
+    "sonnet-4-0",
+    "sonnet-4-5",
+    "sonnet-4-6",
+    "sonnet-5",
+    "sonnet-5-5",
+    "sonnet-5-6",
+    "haiku-4-5",
+    "haiku-5-5",
+    "3-opus",
+    "3-sonnet",
+    "3-5-sonnet",
+    "3-7-sonnet",
+    "3-haiku",
+    "3-5-haiku",
+];
+
+const CODEX_LISTED: &[&str] = &[
+    "gpt-6-astra",
+    "gpt-6.2-astra",
+    "gpt-6.3-astra",
+    "gpt-6-sol",
+    "gpt-6.1-sol",
+    "gpt-6.2-sol",
+    "gpt-6.1-terra",
+    "gpt-6-luna",
+    "gpt-6-cyber",
+    "gpt-6.2-cyber",
+    "gpt-5.6-sol",
+    "gpt-5.6-terra",
+    "gpt-5.6-luna",
+    "gpt-5.6-cyber",
+    "gpt-5.5",
+    "gpt-5.5-pro",
+    "gpt-5.4",
+    "gpt-5.4-pro",
+    "gpt-5.4-mini",
+    "gpt-5.4-nano",
+    "gpt-5.3-codex",
+    "gpt-5.2",
+    "gpt-5.2-codex",
+    "gpt-5.2-pro",
+    "gpt-5.1",
+    "gpt-5.1-codex",
+    "gpt-5.1-codex-mini",
+    "gpt-5",
+    "gpt-5-codex",
+    "gpt-5-mini",
+    "gpt-5-nano",
+    "gpt-4.1",
+    "gpt-4.1-mini",
+    "gpt-4.1-nano",
+    "o3",
+    "o3-mini",
+    "o4-mini",
+];
+
+const ANTIGRAVITY_LISTED: &[&str] = &[
+    "4-carbon",
+    "4-neon",
+    "4-hydrogen",
+    "helium",
+    "3-8-flash",
+    "3-6-flash",
+    "3-5-flash",
+    "3-5-flash-lite",
+    "3-1-pro",
+    "3-1-flash-lite",
+    "3-flash",
+    "2-5-pro",
+    "2-5-flash",
+    "2-5-flash-lite",
+    "2-0-flash",
+    "2-0-flash-lite",
+    "1-5-pro",
+    "1-5-flash",
+];
+
+/// How a model's cost was arrived at, so the UI can flag models newer than the
+/// tables instead of showing a guess as fact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PriceStatus {
+    /// The exact model id is in the rate tables.
+    #[default]
+    Listed,
+    /// Not in the tables; priced at its family's nearest tier.
+    Estimated,
+    /// No rate at all; its cost shows as $0.
+    Unpriced,
+}
+
+pub fn price_status(provider: ProviderId, model: &str) -> PriceStatus {
+    let m = model.to_ascii_lowercase();
+    let (listed, priced) = match provider {
+        ProviderId::Claude => {
+            let id = m.replace('.', "-");
+            let id = id.strip_prefix("claude-").unwrap_or(&id);
+            (CLAUDE_LISTED.contains(&id), claude_rates(model).is_some())
+        }
+        ProviderId::Codex => (
+            // Dated snapshots (`gpt-5-2025-08-07`) bill like their base id.
+            CODEX_LISTED.iter().any(|id| {
+                m.strip_prefix(id)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with("-20"))
+            }),
+            codex_rates(model).is_some(),
+        ),
+        ProviderId::Antigravity => {
+            let id = m.replace('.', "-");
+            let id = id.strip_prefix("antigravity-").unwrap_or(&id);
+            let id = id.strip_suffix("-customtools").unwrap_or(id);
+            let id = id.strip_suffix("-preview").unwrap_or(id);
+            (ANTIGRAVITY_LISTED.contains(&id), true)
+        }
+    };
+    match (listed, priced) {
+        (true, _) => PriceStatus::Listed,
+        (false, true) => PriceStatus::Estimated,
+        (false, false) => PriceStatus::Unpriced,
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -420,8 +632,13 @@ pub fn antigravity_cost_usd(model: &str, input: u64, cached: u64, output: u64) -
 /// What prompt caching saved: `cache_read_tokens` billed at the full input
 /// rate minus what they actually cost at the cache-read rate. 0 for models
 /// with no known rates.
-pub fn cache_savings_usd(provider: ProviderId, model: &str, cache_read_tokens: u64) -> f64 {
-    cache_rates(provider, model)
+pub fn cache_savings_usd(
+    provider: ProviderId,
+    model: &str,
+    day: &str,
+    cache_read_tokens: u64,
+) -> f64 {
+    cache_rates(provider, model, day)
         .map(|(input, read, _)| per_million(cache_read_tokens, (input - read).max(0.0)))
         .unwrap_or(0.0)
 }
@@ -429,14 +646,14 @@ pub fn cache_savings_usd(provider: ProviderId, model: &str, cache_read_tokens: u
 /// `(input, cache_read, cache_write)` per 1M tokens. Only Claude charges a
 /// premium to write the cache; Codex and Antigravity bill a miss at the plain
 /// input rate, so their write rate is the input rate. `None` for unknown ids.
-pub fn cache_rates(provider: ProviderId, model: &str) -> Option<(f64, f64, f64)> {
+pub fn cache_rates(provider: ProviderId, model: &str, day: &str) -> Option<(f64, f64, f64)> {
     match provider {
         ProviderId::Claude => {
             claude_rates(model).map(|(input, read, write, _)| (input, read, write))
         }
         ProviderId::Codex => codex_rates(model).map(|(input, cached, _)| (input, cached, input)),
         ProviderId::Antigravity => {
-            let (input, cached, _) = antigravity_rates(model);
+            let (input, cached, _) = antigravity_rates(model, day);
             Some((input, cached, input))
         }
     }
@@ -466,6 +683,7 @@ mod tests {
     use super::*;
 
     const M: u64 = 1_000_000;
+    const DAY: &str = "2026-12-26";
 
     #[test]
     fn claude_current_opus_uses_reduced_rates() {
@@ -488,6 +706,88 @@ mod tests {
             claude_rates("claude-opus-5"),
             Some((5.00, 0.50, 6.25, 25.00))
         );
+    }
+
+    #[test]
+    fn claude_december_2026_rates() {
+        assert_eq!(
+            claude_rates("claude-opus-5-6"),
+            Some((4.00, 0.20, 5.00, 20.00))
+        );
+        assert_eq!(
+            claude_rates("claude-fable-5-2"),
+            Some((8.00, 0.20, 10.00, 40.00))
+        );
+        assert_eq!(
+            claude_rates("claude-sonnet-5-6"),
+            Some((2.00, 0.10, 2.50, 10.00))
+        );
+        assert_eq!(
+            claude_rates("claude-sonnet-5"),
+            Some((2.00, 0.20, 2.50, 10.00))
+        );
+        assert_eq!(
+            claude_rates("claude-opus-4-8"),
+            Some((5.00, 0.50, 6.25, 25.00))
+        );
+    }
+
+    #[test]
+    fn codex_december_2026_rates() {
+        assert_eq!(codex_rates("gpt-6.3-astra"), Some((8.00, 0.40, 40.00)));
+        assert_eq!(codex_rates("gpt-6.2-sol"), Some((2.00, 0.10, 10.00)));
+        assert_eq!(codex_rates("gpt-6.1-terra"), Some((1.00, 0.05, 5.00)));
+        assert_eq!(codex_rates("gpt-5.6-sol"), Some((5.00, 0.50, 30.00)));
+        assert_eq!(codex_rates("gpt-5.4"), Some((2.50, 0.25, 15.00)));
+        assert_eq!(codex_rates("gpt-5.4-mini"), Some((0.75, 0.075, 4.50)));
+    }
+
+    #[test]
+    fn antigravity_flash_price_follows_usage_date() {
+        let rate = |day| antigravity_rates("antigravity-3.8-flash", day);
+        assert_eq!(rate("2026-12-31"), (0.75, 0.075, 3.75));
+        assert_eq!(rate("2027-01-01"), (1.50, 0.15, 7.50));
+        assert_eq!(
+            antigravity_rates("antigravity-3-flash-preview", "2027-01-01"),
+            (0.50, 0.05, 3.00)
+        );
+        assert_eq!(
+            antigravity_rates("antigravity-4-neon", DAY),
+            (3.00, 0.15, 15.00)
+        );
+    }
+
+    #[test]
+    fn new_models_are_flagged() {
+        use PriceStatus::*;
+        for (provider, model, want) in [
+            (ProviderId::Claude, "claude-opus-5-6", Listed),
+            (ProviderId::Claude, "claude-3-5-haiku", Listed),
+            (ProviderId::Claude, "claude-opus-6", Estimated),
+            (ProviderId::Claude, "claude-brandnew-1", Unpriced),
+            (ProviderId::Codex, "gpt-6.1-sol", Listed),
+            (ProviderId::Codex, "gpt-5-2025-08-07", Listed),
+            (ProviderId::Codex, "gpt-6.4-sol", Estimated),
+            (ProviderId::Codex, "gpt-7", Unpriced),
+            (
+                ProviderId::Antigravity,
+                "antigravity-3.1-pro-preview",
+                Listed,
+            ),
+            (ProviderId::Antigravity, "antigravity-5-argon", Estimated),
+        ] {
+            assert_eq!(price_status(provider, model), want, "{model}");
+        }
+    }
+
+    #[test]
+    fn every_listed_model_has_a_rate() {
+        for id in CLAUDE_LISTED {
+            assert!(claude_rates(&format!("claude-{id}")).is_some(), "{id}");
+        }
+        for id in CODEX_LISTED {
+            assert!(codex_rates(id).is_some(), "{id}");
+        }
     }
 
     #[test]
@@ -595,7 +895,7 @@ mod tests {
     #[test]
     fn antigravity_unknown_falls_back_to_current_flash() {
         assert_eq!(
-            antigravity_rates("antigravity-9000-mystery"),
+            antigravity_rates("antigravity-9000-mystery", DAY),
             (0.75, 0.075, 3.75)
         );
     }
@@ -604,11 +904,11 @@ mod tests {
     fn antigravity_flash_lite_beats_generic_flash_match() {
         // "flash-lite" must take precedence over the generic "flash" branch.
         assert_eq!(
-            antigravity_rates("antigravity-2.5-flash-lite"),
+            antigravity_rates("antigravity-2.5-flash-lite", DAY),
             (0.10, 0.01, 0.40)
         );
         assert_eq!(
-            antigravity_rates("antigravity-3.5-flash-lite"),
+            antigravity_rates("antigravity-3.5-flash-lite", DAY),
             (0.30, 0.03, 2.50)
         );
     }
@@ -617,17 +917,17 @@ mod tests {
     fn antigravity_cost_uses_table_cached_rate() {
         // 1M fully-cached input on 3.5 Flash bills at $0.15/M, not $0.15 of the
         // input rate derived some other way.
-        let cost = antigravity_cost_usd("antigravity-3.5-flash", M, M, 0);
+        let cost = antigravity_cost_usd("antigravity-3.5-flash", DAY, M, M, 0);
         assert!((cost - 0.15).abs() < 0.0001);
     }
 
     #[test]
     fn cache_savings_use_input_minus_read_rate() {
         // Haiku 4.5: $1.00 input, $0.10 cache read per 1M.
-        let saved = cache_savings_usd(ProviderId::Claude, "claude-haiku-4-5", 1_000_000);
+        let saved = cache_savings_usd(ProviderId::Claude, "claude-haiku-4-5", DAY, 1_000_000);
         assert!((saved - 0.9).abs() < 1e-9, "saved {saved}");
         assert_eq!(
-            cache_savings_usd(ProviderId::Codex, "unknown-model-xyz", 1_000_000),
+            cache_savings_usd(ProviderId::Codex, "unknown-model-xyz", DAY, 1_000_000),
             0.0
         );
     }
@@ -635,11 +935,11 @@ mod tests {
     #[test]
     fn cache_break_even_follows_write_premium() {
         // Claude: write 1.25x, read 0.1x -> caching wins above 0.25 / 1.15.
-        let (i, r, w) = cache_rates(ProviderId::Claude, "claude-haiku-4-5").unwrap();
+        let (i, r, w) = cache_rates(ProviderId::Claude, "claude-haiku-4-5", DAY).unwrap();
         let h = cache_break_even_ratio(i, r, w);
         assert!((h - 0.25 / 1.15).abs() < 1e-9, "break-even {h}");
         // No write premium: caching always wins.
-        let (i, r, w) = cache_rates(ProviderId::Antigravity, "gemini-3-flash").unwrap();
+        let (i, r, w) = cache_rates(ProviderId::Antigravity, "gemini-3-flash", DAY).unwrap();
         assert_eq!(w, i);
         assert_eq!(cache_break_even_ratio(i, r, w), 0.0);
     }

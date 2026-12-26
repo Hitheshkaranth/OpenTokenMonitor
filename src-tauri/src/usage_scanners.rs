@@ -401,6 +401,7 @@ pub fn scan_claude_model_daily_usage() -> Vec<ClaudeModelDailyUsagePoint> {
     guard.claude_model_daily()
 }
 
+#[allow(dead_code)] // Retained for local token analytics; subscription quotas are separate.
 pub fn scan_antigravity_daily_usage() -> Vec<AntigravityDailyUsagePoint> {
     let cache = ANTIGRAVITY_CACHE.get_or_init(|| Mutex::new(AntigravityScannerCache::default()));
     let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -1728,6 +1729,7 @@ impl AntigravityScannerCache {
         self.files.retain(|k, _| keep.contains(k));
     }
 
+    #[allow(dead_code)] // Supports local token analytics, never subscription quota estimates.
     fn antigravity_daily(&self) -> Vec<AntigravityDailyUsagePoint> {
         let mut merged = HashMap::<String, AntigravityDailyUsagePoint>::new();
         for file in self.files.values() {
@@ -2244,7 +2246,7 @@ fn process_antigravity_message(
             .or_else(|| fallback_day.clone())
             .unwrap_or_else(|| day_from_ms(epoch_ms_now()));
 
-        let cost = antigravity_cost_usd(&model_norm, input, cached, output);
+        let cost = antigravity_cost_usd(&model_norm, &day, input, cached, output);
 
         contribution.input = contribution.input.saturating_add(input);
         contribution.cache_read = contribution.cache_read.saturating_add(cached);
@@ -2813,9 +2815,9 @@ mod tests {
         assert_eq!(cache.contribution.cache_read, 10);
         assert_eq!(cache.contribution.total, 160);
         // user msg (antigravity-mixed → Flash fallback 0.75 in): 100·0.75/1e6 = 0.000075
-        // assistant msg (antigravity-3-flash → 0.75/0.075/3.75):
-        //   10 cached·0.075/1e6 + 50 out·3.75/1e6 = 0.00000075 + 0.0001875
-        assert!((cache.contribution.cost - 0.00026325).abs() < 0.000001);
+        // assistant msg (antigravity-3-flash → 0.50/0.05/3.00):
+        //   10 cached·0.05/1e6 + 50 out·3.00/1e6 = 0.0000005 + 0.00015
+        assert!((cache.contribution.cost - 0.0002255).abs() < 0.000001);
         assert!(cache.contribution.daily.contains_key("2026-03-22"));
 
         let _ = remove_dir_all(dir);

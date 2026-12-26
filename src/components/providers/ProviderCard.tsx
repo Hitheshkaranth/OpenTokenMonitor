@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import AntigravityQuotas from '@/components/providers/AntigravityQuotas';
 import { History, RefreshCw } from 'lucide-react';
 import CostTrendChart from '@/components/charts/CostTrendChart';
 import RecentActivitySlides from '@/components/activity/RecentActivitySlides';
@@ -22,7 +23,7 @@ import {
   UsageSnapshot,
 } from '@/types';
 import { getProviderAccessState, providerAccessDotClass } from '@/utils/providerAccess';
-import { displayWindows, windowLabel, windowValueLabel } from '@/utils/usageWindows';
+import { displayWindows, groupPrefix, hasQuotaGroups, windowLabel, windowValueLabel } from '@/utils/usageWindows';
 import { buildProjectSummaries } from '@/utils/projectActivity';
 import { formatUsd, todayCostUsd } from '@/utils/format';
 
@@ -219,7 +220,7 @@ const ProviderCard = ({
             </div>
             <div className="pcard-gauge-legends">
               <div className="pcard-window-compact">
-                <span className="pcard-window-label">{windowLabel(primary)}</span>
+                <span className="pcard-window-label">{groupPrefix(primary)}{windowLabel(primary)}</span>
                 <span className="pcard-window-pct" style={{ color: arcColor(primaryPct) }}>
                   {primaryPct.toFixed(0)}%
                 </span>
@@ -228,7 +229,7 @@ const ProviderCard = ({
               </div>
               {secondary && secondaryPct != null && (
                 <div className="pcard-window-compact">
-                  <span className="pcard-window-label">{windowLabel(secondary)}</span>
+                  <span className="pcard-window-label">{groupPrefix(secondary)}{windowLabel(secondary)}</span>
                   <span className="pcard-window-pct" style={{ color: arcColor(secondaryPct) }}>
                     {secondaryPct.toFixed(0)}%
                   </span>
@@ -239,8 +240,8 @@ const ProviderCard = ({
             </div>
           </div>
 
-          {/* Usage bars */}
-          <div className="pcard-usage-panel">
+          {/* Usage bars, or every quota tile when the provider reports groups */}
+          {hasQuotaGroups(snapshot) ? <AntigravityQuotas snapshot={snapshot} /> : <div className="pcard-usage-panel">
             <div className="pcard-usage-row">
               <UsageBar pct={primaryPct} label={windowLabel(primary)} />
               <span className="pcard-usage-detail">{windowValueLabel(primary)}</span>
@@ -252,14 +253,14 @@ const ProviderCard = ({
                 <span className="pcard-usage-detail">{windowValueLabel(secondary)}</span>
               </div>
             )}
-          </div>
+          </div>}
 
           {/* Alerts */}
           {alerts.length > 0 && (
             <div className="pcard-alerts">
               {alerts.map((alert) => (
                 <span
-                  key={`${alert.window_type}-${alert.threshold_percent}`}
+                  key={`${alert.group ?? ''}-${alert.window_type}-${alert.threshold_percent}`}
                   className="pcard-alert-chip"
                   style={{ color: severityColor[alert.severity], borderColor: severityColor[alert.severity] }}
                 >
@@ -300,7 +301,13 @@ const ProviderCard = ({
                     <span className="pcard-model-name">{entry.model}</span>
                     <span className="pcard-model-stat">{formatTokens(entry.input_tokens)}in</span>
                     <span className="pcard-model-stat">{formatTokens(entry.output_tokens)}out</span>
-                    <span className="pcard-model-cost">{formatUsd(entry.estimated_cost_usd)}</span>
+                    {entry.price_status === 'unpriced' ? (
+                      <span className="pcard-model-cost" title="New model with no known price yet; its cost is not counted.">NO PRICE</span>
+                    ) : entry.price_status === 'estimated' ? (
+                      <span className="pcard-model-cost" title="Not in the price table; estimated from the closest model tier.">~{formatUsd(entry.estimated_cost_usd)}</span>
+                    ) : (
+                      <span className="pcard-model-cost">{formatUsd(entry.estimated_cost_usd)}</span>
+                    )}
                   </div>
                 ))}
               </div>

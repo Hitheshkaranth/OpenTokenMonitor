@@ -102,6 +102,14 @@ pub enum WindowAccuracy {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UsageWindow {
+    #[serde(default)]
+    pub quota_id: Option<String>,
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub account_id: Option<String>,
+    #[serde(default)]
+    pub disabled: bool,
     pub window_type: WindowType,
     pub utilization: f64,
     pub used: Option<u64>,
@@ -118,6 +126,24 @@ pub struct UsageWindow {
 }
 
 impl UsageWindow {
+    /// True when the window belongs to a specific quota group or account, so its
+    /// duration alone does not identify it.
+    pub fn is_scoped(&self) -> bool {
+        self.quota_id.is_some() || self.group.is_some() || self.account_id.is_some()
+    }
+
+    /// Stable identity for history and notification keys, scoped by provider.
+    pub fn identity(&self, provider: ProviderId) -> String {
+        serde_json::to_string(&(
+            provider.as_str(),
+            &self.account_id,
+            &self.group,
+            &self.quota_id,
+            self.window_type.as_str(),
+        ))
+        .expect("serializable identity")
+    }
+
     pub fn exact(
         window_type: WindowType,
         used: u64,
@@ -162,6 +188,10 @@ impl UsageWindow {
         note: impl Into<String>,
     ) -> Self {
         Self {
+            quota_id: None,
+            group: None,
+            account_id: None,
+            disabled: false,
             window_type,
             utilization: utilization.clamp(0.0, 100.0),
             used: None,
@@ -192,6 +222,10 @@ impl UsageWindow {
         let remaining = Some(limit.saturating_sub(used));
         let reset_countdown_secs = resets_at.map(|r| (r - Utc::now()).num_seconds());
         Self {
+            quota_id: None,
+            group: None,
+            account_id: None,
+            disabled: false,
             window_type,
             utilization,
             used: Some(used),
@@ -229,6 +263,26 @@ pub struct UsageSnapshot {
     #[serde(default)]
     pub provenance: DataProvenance,
     pub stale: bool,
+}
+
+impl UsageSnapshot {
+    /// The one or two windows for compact displays. Grouped quotas give each
+    /// group's tightest enabled window, most constrained first; everything else
+    /// keeps provider order. Mirrors `displayWindows` in the frontend.
+    pub fn headline_windows(&self) -> Vec<&UsageWindow> {
+        if !self.windows.iter().any(|w| w.group.is_some()) {
+            return self.windows.iter().take(2).collect();
+        }
+        let mut sorted: Vec<&UsageWindow> = self.windows.iter().filter(|w| !w.disabled).collect();
+        sorted.sort_by(|a, b| b.utilization.total_cmp(&a.utilization));
+        let mut out: Vec<&UsageWindow> = Vec::new();
+        for window in sorted {
+            if out.len() < 2 && !out.iter().any(|w| w.group == window.group) {
+                out.push(window);
+            }
+        }
+        out
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -273,6 +327,9 @@ pub struct ModelBreakdownEntry {
     /// Saved by prompt caching versus paying the full input rate.
     #[serde(default)]
     pub cache_savings_usd: f64,
+    /// Whether the cost uses a listed price, a guess, or none.
+    #[serde(default)]
+    pub price_status: crate::pricing::PriceStatus,
 }
 
 /// Is prompt caching paying off? Month-to-date spend with and without caching,
@@ -316,6 +373,12 @@ pub enum AlertSeverity {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UsageAlert {
+    #[serde(default)]
+    pub quota_id: Option<String>,
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub account_id: Option<String>,
     pub provider: ProviderId,
     pub window_type: WindowType,
     pub utilization: f64,

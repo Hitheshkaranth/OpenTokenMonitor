@@ -59,6 +59,9 @@ export type TrayTitleMode = 'off' | 'percent' | 'cost';
 
 // Backend time-to-limit projection for one provider window (get_limit_forecasts).
 export interface WindowForecast {
+  quota_id?: string | null;
+  group?: string | null;
+  account_id?: string | null;
   provider: ProviderId;
   window_type: WindowType;
   utilization: number;
@@ -113,6 +116,10 @@ export interface ProjectUsage {
 }
 
 export interface UsageWindow {
+  quota_id?: string | null;
+  group?: string | null;
+  account_id?: string | null;
+  disabled?: boolean;
   window_type: WindowType;
   utilization: number;
   used?: number;
@@ -173,6 +180,8 @@ export interface ModelBreakdownEntry {
   estimated_cost_usd: number;
   // Saved by prompt caching versus the full input rate.
   cache_savings_usd?: number;
+  // 'estimated': model newer than the price table; 'unpriced': no rate, cost is $0.
+  price_status?: 'listed' | 'estimated' | 'unpriced';
 }
 
 // Is prompt caching paying off? (get_cache_insights)
@@ -221,6 +230,9 @@ export interface ProjectSummary {
 }
 
 export interface UsageAlert {
+  quota_id?: string | null;
+  group?: string | null;
+  account_id?: string | null;
   provider: ProviderId;
   window_type: WindowType;
   utilization: number;

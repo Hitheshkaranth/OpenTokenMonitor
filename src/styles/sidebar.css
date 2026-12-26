@@ -1969,3 +1969,18 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+
+.antigravity-quotas { display: grid; gap: 7px; min-width: 0; width: 100%; }
+.antigravity-quota-group { min-width: 0; }
+.antigravity-quota-group h4 { margin: 0 0 4px; color: var(--text-secondary); font-size: 8px; font-weight: 800; letter-spacing: .07em; text-transform: uppercase; }
+.antigravity-quota-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.antigravity-quota-tile { min-width: 0; padding: 5px 7px; }
+.antigravity-quota-state, .antigravity-reset { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 700 7px/1.2 var(--font-mono); color: var(--text-secondary); }
+.antigravity-quota-state.exhausted { color: var(--severity-critical); }
+.antigravity-quota-state.disabled, .antigravity-stale { color: var(--text-tertiary); }
+.antigravity-stale { font: 800 7px/1 var(--font-mono); }
+.antigravity-reset { display: block; }
+/* Group-prefixed chips ("CLAUDE WK") must stay on one line in narrow cards. */
+.widget-provider-window-label.grouped { padding: 0 3px; letter-spacing: 0; white-space: nowrap; }
+.overview-card-window-head:has(.grouped) { gap: 3px; }
+.overview-card-window:has(.grouped) { padding-inline: 5px; }

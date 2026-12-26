@@ -62,7 +62,7 @@ impl UsageStore {
         }
         // Snapshots for retired providers can't deserialize into `ProviderId`,
         // so every read logs a warning for them. They're latest-only caches.
-        for table in ["snapshots", "snapshot_history"] {
+        for table in ["snapshots", "snapshot_history", "quota_history"] {
             conn.execute(
                 &format!("DELETE FROM {table} WHERE provider NOT IN ({known})"),
                 [],
@@ -111,7 +111,7 @@ impl UsageStore {
     /// means a build carrying the new version constant but not yet the new step
     /// marks the work done without doing it, stranding the database.
     fn migrate(&self) -> Result<(), String> {
-        const LATEST_VERSION: i64 = 4;
+        const LATEST_VERSION: i64 = 5;
 
         let conn = self
             .conn
@@ -217,6 +217,21 @@ impl UsageStore {
             .map_err(|e| e.to_string())?;
         }
 
+        if version < 5 {
+            // Keep legacy rows intact; they cannot safely be attributed to a model group.
+            conn.execute_batch(
+                "BEGIN;
+                CREATE TABLE IF NOT EXISTS quota_history (
+                    provider TEXT NOT NULL, identity TEXT NOT NULL, window_type TEXT NOT NULL,
+                    ts INTEGER NOT NULL, utilization REAL NOT NULL, used INTEGER, resets_at INTEGER,
+                    PRIMARY KEY(provider, identity, ts)
+                );
+                PRAGMA user_version = 5;
+                COMMIT;",
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
         debug_assert_eq!(
             conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                 .map_err(|e| e.to_string())?,
@@ -282,37 +297,66 @@ impl UsageStore {
         Ok(out)
     }
 
-    /// Append one history row per window of a freshly fetched snapshot, then
-    /// drop this provider's rows older than 30 days. A repeat of the same
-    /// `fetched_at` is ignored.
+    /// Append one history row per enabled window of a fresh snapshot, then drop
+    /// this provider's rows older than 30 days. A repeat of the same `fetched_at`
+    /// is ignored. Group-scoped quotas go to `quota_history`, the rest to
+    /// `snapshot_history`.
     pub fn append_snapshot_history(&self, snapshot: &UsageSnapshot) -> Result<(), String> {
         let conn = self
             .conn
             .lock()
             .map_err(|_| "store lock poisoned".to_string())?;
         let ts = snapshot.fetched_at.timestamp();
+        if snapshot.stale {
+            return Ok(());
+        }
         for window in &snapshot.windows {
-            conn.execute(
-                "INSERT OR IGNORE INTO snapshot_history
-                   (provider, window_type, ts, utilization, used, resets_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    snapshot.provider.as_str(),
-                    window.window_type.as_str(),
-                    ts,
-                    window.utilization,
-                    window.used.map(|v| v as i64),
-                    window.resets_at.map(|d| d.timestamp()),
-                ],
-            )
+            if window.disabled {
+                continue;
+            }
+            let window_type = window.window_type.as_str();
+            let used = window.used.map(|v| v as i64);
+            let resets_at = window.resets_at.map(|d| d.timestamp());
+            if window.is_scoped() {
+                conn.execute(
+                    "INSERT OR IGNORE INTO quota_history
+                        (provider, identity, window_type, ts, utilization, used, resets_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        snapshot.provider.as_str(),
+                        window.identity(snapshot.provider),
+                        window_type,
+                        ts,
+                        window.utilization,
+                        used,
+                        resets_at,
+                    ],
+                )
+            } else {
+                conn.execute(
+                    "INSERT OR IGNORE INTO snapshot_history
+                        (provider, window_type, ts, utilization, used, resets_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        snapshot.provider.as_str(),
+                        window_type,
+                        ts,
+                        window.utilization,
+                        used,
+                        resets_at,
+                    ],
+                )
+            }
             .map_err(|e| e.to_string())?;
         }
         let cutoff = chrono::Utc::now().timestamp() - 30 * 24 * 60 * 60;
-        conn.execute(
-            "DELETE FROM snapshot_history WHERE provider = ?1 AND ts < ?2",
-            params![snapshot.provider.as_str(), cutoff],
-        )
-        .map_err(|e| e.to_string())?;
+        for table in ["snapshot_history", "quota_history"] {
+            conn.execute(
+                &format!("DELETE FROM {table} WHERE provider = ?1 AND ts < ?2"),
+                params![snapshot.provider.as_str(), cutoff],
+            )
+            .map_err(|e| e.to_string())?;
+        }
         Ok(())
     }
 
@@ -351,6 +395,37 @@ impl UsageStore {
             });
         }
         Ok(out)
+    }
+
+    pub fn get_quota_history(
+        &self,
+        provider: ProviderId,
+        window: &crate::usage::models::UsageWindow,
+        since_unix: i64,
+    ) -> Result<Vec<HistorySample>, String> {
+        if !window.is_scoped() {
+            return self.get_snapshot_history(provider, window.window_type, since_unix);
+        }
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "store lock poisoned".to_string())?;
+        let mut stmt = conn.prepare("SELECT ts, utilization, used, resets_at FROM quota_history WHERE provider = ?1 AND identity = ?2 AND ts >= ?3 ORDER BY ts ASC").map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(
+                params![provider.as_str(), window.identity(provider), since_unix],
+                |row| {
+                    Ok(HistorySample {
+                        ts: row.get(0)?,
+                        utilization: row.get(1)?,
+                        used: row.get::<_, Option<i64>>(2)?.map(|v| v.max(0) as u64),
+                        resets_at: row.get(3)?,
+                    })
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())
     }
 
     pub fn save_cost_entries(&self, entries: &[CostEntry]) -> Result<(), String> {
@@ -490,6 +565,7 @@ impl UsageStore {
                     total_tokens: 0,
                     estimated_cost_usd: 0.0,
                     cache_savings_usd: 0.0,
+                    price_status: crate::pricing::price_status(provider, &entry.model),
                 });
             slot.input_tokens = slot.input_tokens.saturating_add(entry.input_tokens);
             slot.output_tokens = slot.output_tokens.saturating_add(entry.output_tokens);
@@ -501,13 +577,15 @@ impl UsageStore {
                 .saturating_add(entry.cache_write_tokens);
             slot.total_tokens = slot.total_tokens.saturating_add(total_tokens);
             slot.estimated_cost_usd += entry.estimated_cost_usd;
+            slot.cache_savings_usd += crate::pricing::cache_savings_usd(
+                provider,
+                &entry.model,
+                &entry.date,
+                entry.cache_read_tokens,
+            );
         }
 
         let mut out: Vec<_> = by_model.into_values().collect();
-        for entry in &mut out {
-            entry.cache_savings_usd =
-                crate::pricing::cache_savings_usd(provider, &entry.model, entry.cache_read_tokens);
-        }
         out.sort_by(|a, b| {
             b.estimated_cost_usd
                 .partial_cmp(&a.estimated_cost_usd)
@@ -568,11 +646,20 @@ impl UsageStore {
             let write: u64 = row.get(4).map_err(|e| e.to_string())?;
             let output: u64 = row.get(6).map_err(|e| e.to_string())?;
             let stored_cost: f64 = row.get(5).map_err(|e| e.to_string())?;
-            let cost = reprice(provider, &model, input, read, write, output, stored_cost);
+            let cost = current_cost(&CostEntry {
+                date: day.clone(),
+                provider,
+                model: model.clone(),
+                input_tokens: input,
+                output_tokens: output,
+                cache_read_tokens: read,
+                cache_write_tokens: write,
+                estimated_cost_usd: stored_cost,
+            });
             let Ok(date) = chrono::NaiveDate::parse_from_str(&day, "%Y-%m-%d") else {
                 continue;
             };
-            let rates = crate::pricing::cache_rates(provider, &model);
+            let rates = crate::pricing::cache_rates(provider, &model, &day);
             let prompt = if cache_beside_input {
                 input.saturating_add(read).saturating_add(write)
             } else {
@@ -652,42 +739,25 @@ fn entry_total(e: &CostEntry) -> u64 {
     }
 }
 
-/// Cost of a stored row at today's rates, so rows written under an older
+/// Cost of a stored row at the current table's rates for its day, so rows written under an older
 /// price table (or before a pricing fix) are not frozen at a wrong price.
 /// Falls back to the stored cost for models the rate tables don't know.
-fn reprice(
-    provider: ProviderId,
-    model: &str,
-    input: u64,
-    cache_read: u64,
-    cache_write: u64,
-    output: u64,
-    stored: f64,
-) -> f64 {
+fn current_cost(e: &CostEntry) -> f64 {
     use crate::pricing;
-    match provider {
+    let (model, input, read) = (e.model.as_str(), e.input_tokens, e.cache_read_tokens);
+    match e.provider {
         ProviderId::Claude if pricing::claude_rates(model).is_some() => {
-            pricing::claude_cost_usd(model, input, cache_read, cache_write, output)
+            pricing::claude_cost_usd(model, input, read, e.cache_write_tokens, e.output_tokens)
         }
         ProviderId::Codex if pricing::codex_rates(model).is_some() => {
             // Rows hold uncached input; codex_cost_usd expects the total.
-            pricing::codex_cost_usd(model, input.saturating_add(cache_read), cache_read, output)
+            pricing::codex_cost_usd(model, input.saturating_add(read), read, e.output_tokens)
         }
-        ProviderId::Antigravity => pricing::antigravity_cost_usd(model, input, cache_read, output),
-        _ => stored,
+        ProviderId::Antigravity => {
+            pricing::antigravity_cost_usd(model, &e.date, input, read, e.output_tokens)
+        }
+        _ => e.estimated_cost_usd,
     }
-}
-
-fn current_cost(e: &CostEntry) -> f64 {
-    reprice(
-        e.provider,
-        &e.model,
-        e.input_tokens,
-        e.cache_read_tokens,
-        e.cache_write_tokens,
-        e.output_tokens,
-        e.estimated_cost_usd,
-    )
 }
 
 #[cfg(test)]
@@ -979,6 +1049,10 @@ mod tests {
         UsageSnapshot {
             provider: ProviderId::Claude,
             windows: vec![UsageWindow {
+                quota_id: None,
+                group: None,
+                account_id: None,
+                disabled: false,
                 window_type: WindowType::FiveHour,
                 utilization,
                 used: None,
@@ -997,6 +1071,93 @@ mod tests {
             provenance: DataProvenance::Official,
             stale: false,
         }
+    }
+
+    #[test]
+    fn migration_preserves_legacy_and_distinguishes_groups() {
+        let store = temp_store("quota-identity");
+        {
+            let conn = store.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO snapshot_history VALUES ('antigravity','weekly',?1,50,NULL,NULL)",
+                [chrono::Utc::now().timestamp() - 3600],
+            )
+            .unwrap();
+            conn.execute_batch("PRAGMA user_version = 4").unwrap();
+        }
+        store.migrate().unwrap();
+        store.migrate().unwrap();
+        let mut snapshot = history_snapshot(0, 20.0);
+        snapshot.provider = ProviderId::Antigravity;
+        snapshot.windows[0].quota_id = Some("gemini-weekly".into());
+        snapshot.windows[0].group = Some("Gemini".into());
+        let mut other = snapshot.windows[0].clone();
+        other.quota_id = Some("3p-weekly".into());
+        other.group = Some("Claude/GPT".into());
+        other.utilization = 100.0;
+        snapshot.windows.push(other);
+        store.append_snapshot_history(&snapshot).unwrap();
+        let a = store
+            .get_quota_history(snapshot.provider, &snapshot.windows[0], 0)
+            .unwrap();
+        let b = store
+            .get_quota_history(snapshot.provider, &snapshot.windows[1], 0)
+            .unwrap();
+        assert_eq!(a.len(), 1);
+        assert_eq!(b.len(), 1);
+        assert_eq!(a[0].utilization, 20.0);
+        assert_eq!(b[0].utilization, 100.0);
+        let conn = store.conn.lock().unwrap();
+        let legacy: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM snapshot_history WHERE provider='antigravity'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(legacy, 1);
+    }
+
+    #[test]
+    fn quota_history_prunes_rows_older_than_30_days() {
+        let store = temp_store("quota-prune");
+        for (age, utilization) in [(40 * 24 * 3600, 5.0), (0, 7.0)] {
+            let mut snapshot = history_snapshot(age, utilization);
+            snapshot.windows[0].group = Some("Gemini".into());
+            store.append_snapshot_history(&snapshot).unwrap();
+        }
+        let mut window = history_snapshot(0, 0.0).windows.remove(0);
+        window.group = Some("Gemini".into());
+        let rows = store
+            .get_quota_history(ProviderId::Claude, &window, 0)
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].utilization, 7.0);
+    }
+
+    #[test]
+    fn same_duration_groups_have_independent_forecasts() {
+        let store = temp_store("independent-forecasts");
+        let now = chrono::Utc::now();
+        let mut snapshot = history_snapshot(0, 0.0);
+        snapshot.provider = ProviderId::Antigravity;
+        snapshot.windows[0].quota_id = Some("gemini-5h".into());
+        snapshot.windows[0].group = Some("Gemini".into());
+        let mut other = snapshot.windows[0].clone();
+        other.quota_id = Some("3p-5h".into());
+        other.group = Some("Claude/GPT".into());
+        snapshot.windows.push(other);
+        for (i, age) in [600, 300, 0].iter().enumerate() {
+            snapshot.fetched_at = now - chrono::Duration::seconds(*age);
+            snapshot.windows[0].utilization = 10.0 + i as f64 * 10.0;
+            snapshot.windows[1].utilization = 50.0;
+            store.append_snapshot_history(&snapshot).unwrap();
+        }
+        let forecasts =
+            crate::limit_forecast::forecasts_for_snapshots(&store, &[snapshot], now.timestamp());
+        assert_eq!(forecasts.len(), 2);
+        assert!(forecasts[0].rate_per_hour.unwrap() > 0.0);
+        assert_eq!(forecasts[1].rate_per_hour.unwrap(), 0.0);
     }
 
     #[test]

@@ -10,7 +10,7 @@ import { useUsageStore } from '@/stores/usageStore';
 import { ModelBreakdownEntry, ProviderId, ProviderStatus, RecentActivityEntry, UsageSnapshot, WindowType } from '@/types';
 import { getProviderAccessState, providerAccessDotClass } from '@/utils/providerAccess';
 import { isTauriRuntime } from '@/utils/runtime';
-import { displayWindows } from '@/utils/usageWindows';
+import { displayWindows, groupPrefix } from '@/utils/usageWindows';
 
 const meta: Record<ProviderId, { name: string; tint: 'claude' | 'codex' | 'antigravity' }> = {
   claude: { name: 'Claude', tint: 'claude' },
@@ -176,12 +176,12 @@ const WidgetMode = ({
                 </div>
 
                 <div className="widget-provider-metrics">
-                  {snapshot ? (
+                  {snapshot && primary ? (
                     <>
                       <div className="widget-provider-complication">
                         <div className="widget-provider-complication-head">
-                          <span className="widget-provider-window-label">
-                            {widgetWindowLabel(primary?.window_type)}
+                          <span className={`widget-provider-window-label${primary?.group ? ' grouped' : ''}`}>
+                            {groupPrefix(primary)}{widgetWindowLabel(primary?.window_type)}
                           </span>
                           <span className="widget-provider-value" style={{ color: arcColor(primaryPct) }}>
                             {primaryPct.toFixed(0)}%
@@ -192,8 +192,8 @@ const WidgetMode = ({
                       {secondaryPct != null && (
                         <div className="widget-provider-complication">
                           <div className="widget-provider-complication-head">
-                            <span className="widget-provider-window-label">
-                              {widgetWindowLabel(secondary?.window_type)}
+                            <span className={`widget-provider-window-label${secondary?.group ? ' grouped' : ''}`}>
+                              {groupPrefix(secondary)}{widgetWindowLabel(secondary?.window_type)}
                             </span>
                             <span className="widget-provider-value" style={{ color: arcColor(secondaryPct) }}>
                               {secondaryPct.toFixed(0)}%

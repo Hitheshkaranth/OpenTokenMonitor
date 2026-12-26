@@ -138,6 +138,9 @@ mod tests {
 
     fn alert_for(provider: ProviderId, utilization: f64, severity: AlertSeverity) -> UsageAlert {
         UsageAlert {
+            quota_id: None,
+            group: None,
+            account_id: None,
             provider,
             window_type: WindowType::Weekly,
             utilization,

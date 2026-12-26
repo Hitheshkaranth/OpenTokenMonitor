@@ -26,8 +26,29 @@ export const windowLabel = (window?: UsageWindow) => {
   }
 };
 
+export const hasQuotaGroups = (snapshot?: UsageSnapshot) =>
+  Boolean(snapshot?.windows.some((w) => w.group));
+
+/** Short group prefix for compact chips: "Claude/GPT" -> "Claude". */
+export const groupPrefix = (window?: UsageWindow) =>
+  window?.group ? `${window.group.split(/[\s/]/)[0]} ` : '';
+
 export const displayWindows = (snapshot?: UsageSnapshot): [UsageWindow | undefined, UsageWindow | undefined] => {
   if (!snapshot) return [undefined, undefined];
+
+  // Grouped quotas (Antigravity CLI): show each group's tightest usable window,
+  // most constrained group first.
+  if (hasQuotaGroups(snapshot)) {
+    const tightest = new Map<string, UsageWindow>();
+    for (const window of snapshot.windows) {
+      if (window.disabled) continue;
+      const group = window.group ?? '';
+      const current = tightest.get(group);
+      if (!current || window.utilization > current.utilization) tightest.set(group, window);
+    }
+    const [first, second] = [...tightest.values()].sort((a, b) => b.utilization - a.utilization);
+    return [first, second];
+  }
 
   const [first, second] = snapshot.windows;
   if (!first || !second || snapshot.provider !== 'antigravity') {

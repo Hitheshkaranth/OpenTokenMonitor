@@ -227,7 +227,7 @@ const SHOTS = [
     title: "One provider, all the way down.",
     desc: "Per-model spend with version-aware list prices, cache-hit rate and what prompt caching saved you, plus the usage history behind every ring.",
     feats: [
-      ["Models", "Versioned ids, per-model cost"],
+      ["Models", "Per-model cost, new models flagged"],
       ["Cache", "Hit rate and savings"],
       ["History", "Utilization over time"],
     ],
@@ -344,7 +344,7 @@ const Screens = ({ version }) => (
 
 /* ============== FEATURES ============== */
 const FEATS = [
-  { k: "LIMITS",   t: "Live usage limits",      d: "Claude 5-hour, 7-day and Opus; Codex session and weekly; Antigravity 5-hour and daily — each with a reset countdown."},
+  { k: "LIMITS",   t: "Live usage limits",      d: "Claude 5-hour, 7-day and Opus; Codex session and weekly; Antigravity 5-hour and weekly per model group — each with a reset countdown."},
   { k: "FORECAST", t: "Time-to-limit",          d: "Fits your burn rate over the last 30 minutes and flags a window only when it will hit 100% before it resets."},
   { k: "COSTS",    t: "Exact costs",            d: "Per project and per session from Claude and Codex logs, priced with version-aware rate tables."},
   { k: "CACHE",    t: "Cache savings",          d: "Cache-hit rate and how much prompt caching saved you, alongside the model spend mix."},
@@ -385,7 +385,7 @@ const Features = () => (
 const PROVS = [
   { id: "claude",      name: "Claude",      cli: "Claude Code",         path: "~/.claude/projects",  live: "Anthropic usage API via the Claude CLI's OAuth token", windows: "5-hour · 7-day · Opus weekly · extra credits" },
   { id: "codex",       name: "Codex",       cli: "OpenAI Codex CLI",    path: "~/.codex/sessions",   live: "ChatGPT usage via the Codex CLI's credentials",        windows: "Session · weekly" },
-  { id: "antigravity", name: "Antigravity", cli: "Antigravity CLI/IDE", path: "Antigravity logs",    live: "Local Antigravity language server on 127.0.0.1",       windows: "5-hour · daily request cap" },
+  { id: "antigravity", name: "Antigravity", cli: "Antigravity CLI/IDE", path: "Antigravity logs",    live: "agy CLI, or its local server on 127.0.0.1",            windows: "5-hour · weekly, per model group" },
 ];
 
 const Providers = () => (
@@ -542,13 +542,14 @@ const Privacy = () => (
             Credentials are read, read-only, from where <code>claude</code> and <code>codex</code> already
             keep them. The only outbound hosts are <code>api.anthropic.com</code>, <code>chatgpt.com</code> and{" "}
             <code>auth.openai.com</code>, enforced by the app's Content Security Policy.
+            Antigravity quota comes from your own <code>agy</code> CLI, which contacts Google under its own sign-in.
           </p>
         </div>
         <ul>
           <li>100% local SQLite store</li>
           <li>No telemetry or analytics</li>
           <li>Your CLIs' credentials, read-only</li>
-          <li>Three outbound hosts, CSP-enforced</li>
+          <li>Three outbound hosts of its own, CSP-enforced</li>
           <li>Open source, MIT licensed</li>
           <li>Reset by deleting one file</li>
         </ul>

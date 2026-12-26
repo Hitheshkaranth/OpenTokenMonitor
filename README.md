@@ -48,7 +48,7 @@ You run more than one coding agent. Each has its own quota window, its own reset
 
 Here is what the demo above walks through:
 
-1. **Rings in the menu bar.** Each provider gets its logo wrapped in usage rings. Antigravity's compact indicator follows the most restrictive enabled quota across its Gemini and Claude/GPT groups. Rings turn green → amber → red as consumption rises.
+1. **Rings in the menu bar.** Each provider gets its logo wrapped in two usage rings: the outer ring is its primary window (Claude 5-hour, Codex session), the inner ring its secondary window (Claude 7-day, Codex weekly). Antigravity's rings show the tightest quota in each model group. They turn green → amber → red as you burn through them, so a glance is usually enough.
 2. **Click a ring to open that provider.** You land on its detail page: every quota window with a reset countdown, a **FULL IN** forecast when your current pace will hit 100 % before the reset, today's and 30-day cost, cache-hit rate and how much prompt caching saved you.
 3. **Overview.** Claude Code, Codex and Antigravity side by side, with live/local status, usage and a cost sparkline for each.
 4. **Projects.** Exact spend per working directory and per CLI session, read from the session logs your CLIs already write.
@@ -92,7 +92,8 @@ When the window is closed, the app keeps working in the background: the rings st
 
 ### 💸 Exact costs
 - Per **project** (by working directory) and per **session**, from Claude and Codex logs
-- Per-model breakdown with version-aware list prices
+- Per-model breakdown with version-aware list prices, including 1-hour cache writes
+- Models newer than the price table are flagged: `~$` for an estimate, **NO PRICE** when there is no rate
 - **Cache-hit rate** and how much prompt caching saved you
 - Model spend mix, and a 7 / 30 / 90-day or custom period
 
@@ -141,7 +142,7 @@ flowchart TB
     direction LR
     AN["Anthropic usage API<br/>(your CLI's OAuth token)"]
     OA["ChatGPT / Codex usage"]
-    LS["Antigravity language server<br/>(127.0.0.1)"]
+    LS["Antigravity<br/>(agy CLI, else local server)"]
   end
 
   subgraph CORE["🦀 Rust core"]
@@ -198,9 +199,11 @@ flowchart TB
 |---|---|---|---|
 | **Claude Code** | Anthropic usage API via the Claude CLI's OAuth token | `~/.claude/projects/**/*.jsonl` | 5-hour, 7-day, Opus weekly, extra credits |
 | **Codex** | ChatGPT usage via the Codex CLI's credentials (bearer → cookie → `codex` RPC) | `~/.codex/sessions/**/*.jsonl` | Session, weekly |
-| **Antigravity** | `agy usage --json` (preferred), local language server compatibility fallback | Antigravity log directory for local token analytics | Gemini and Claude/GPT groups, each with 5-hour and weekly quota buckets |
+| **Antigravity** | Your `agy` CLI (`agy usage --json`), else the local language server on `127.0.0.1` | Antigravity session logs | 5-hour and weekly for each model group (Gemini, Claude/GPT) |
 
-Antigravity quota buckets are kept independent by provider, account when available, model group, bucket ID and window. Disabled buckets stay disabled even when their remaining fraction is `1`; exhausted buckets show 100% consumed. If live quota retrieval fails, the last verified quota is marked *stale*, or the quota is shown as unavailable when there is no verified snapshot. Local token analytics remain separate from subscription quota consumption and are never converted into fabricated quota percentages or request counts. Quota history is kept for 30 days.
+When a live fetch fails, the last good snapshot stays on screen marked *stale*. Claude and Codex can also fall back to local logs. Antigravity never estimates quota from logs: with no verified reading, it shows as unavailable.
+
+> **Antigravity:** separate Gemini and Claude/GPT quotas need an `agy` version with the `usage` command. If `agy help usage` reports an unknown subcommand, run `agy update`. Older versions use the language server, which reports fewer windows and only while Antigravity is running.
 
 ---
 
@@ -312,7 +315,7 @@ npm run tauri:build:mac      # macOS app bundle + installer
 - 🔑 **Your CLIs' credentials, read-only.** Tokens are read from where `claude` and `codex` already keep them; requests go straight from your machine to the provider.
 - 🚫 **No telemetry**, no analytics, no crash reporting.
 - 🔤 **No CDN.** Fonts ship inside the app.
-- 🔍 **Verify it.** The only outbound hosts are `api.anthropic.com`, `chatgpt.com` and `auth.openai.com` (plus GitHub Releases if you enable the updater). Antigravity is read from a server on `127.0.0.1`. The webview's [Content Security Policy](./src-tauri/tauri.conf.json) enforces the same list.
+- 🔍 **Verify it.** The only outbound hosts are `api.anthropic.com`, `chatgpt.com` and `auth.openai.com` (plus GitHub Releases if you enable the updater). For Antigravity, the app runs your own `agy` CLI, which contacts Google under its own sign-in, or reads a server on `127.0.0.1`. The webview's [Content Security Policy](./src-tauri/tauri.conf.json) enforces the same list.
 - 🧹 **Reset** by deleting `usage.db` from the app-data folder (`%APPDATA%\com.opentokenmonitor.desktop\` on Windows, `~/Library/Application Support/com.opentokenmonitor.desktop/` on macOS).
 
 ---
@@ -350,27 +353,36 @@ Yes — dashboard, widget, alerts and exports all work. On Windows each provider
 </details>
 
 <details>
-<summary><b>Model rates (reviewed September 2026)</b></summary>
+<summary><b>Model rates (reviewed December 2026)</b></summary>
 
 | Family | Tier | Input / output per 1M tokens |
 |---|---|---|
-| Claude | Fable / Mythos 5.x | $10.00 / $50.00 |
+| Claude | Fable / Mythos 5.2 | $8.00 / $40.00 |
+| Claude | Fable / Mythos 5 · 5.1 | $10.00 / $50.00 |
+| Claude | Opus 5.5 · 5.6 | $4.00 / $20.00 |
 | Claude | Opus 4.5 · 4.6 · 4.7 · 4.8 · 5 | $5.00 / $25.00 |
 | Claude | Opus 4 · 4.1 (legacy) | $15.00 / $75.00 |
-| Claude | Sonnet 5 | $2.00 / $10.00 |
+| Claude | Sonnet 5 · 5.5 · 5.6 | $2.00 / $10.00 |
 | Claude | Sonnet 4 · 4.5 · 4.6 | $3.00 / $15.00 |
-| Claude | Haiku 4.5 | $1.00 / $5.00 |
-| OpenAI | GPT-6 | $10.00 / $50.00 |
+| Claude | Haiku 5.5 (prompts up to 100K) · 4.5 | $0.10 / $0.50 · $1.00 / $5.00 |
+| OpenAI | GPT-6 Astra · 6.2 / 6.3 Astra | $10.00 / $50.00 · $8.00 / $40.00 |
+| OpenAI | GPT-6 / 6.1 / 6.2 Sol | $2.00 / $10.00 |
+| OpenAI | GPT-6.1 Terra · GPT-6 Luna | $1.00 / $5.00 · $0.10 / $0.50 |
+| OpenAI | GPT-5.6 Sol · Terra · Luna | $5.00 / $30.00 · $2.00 / $12.00 · $0.20 / $1.20 |
 | OpenAI | GPT-5.5 · 5.5 Pro | $5.00 / $30.00 · $30.00 / $180.00 |
+| OpenAI | GPT-5.4 · 5.4 mini | $2.50 / $15.00 · $0.75 / $4.50 |
 | OpenAI | GPT-5.2 · 5.3-codex | $1.75 / $14.00 |
 | OpenAI | GPT-5 · 5.1 | $1.25 / $10.00 |
 | OpenAI | GPT-5 mini / nano | $0.25 / $2.00 · $0.05 / $0.40 |
 | OpenAI | o3 / o4-mini | $2.00 / $8.00 · $1.10 / $4.40 |
-| Antigravity | 3.x Pro | $2.00 / $12.00 |
-| Antigravity | 3.6–3.8 Flash | $0.75 / $3.75 |
+| Antigravity | Gemini 4 Carbon · Neon · Hydrogen | $4.00 / $20.00 · $3.00 / $15.00 · $1.50 / $7.50 |
+| Antigravity | 3.1 Pro | $2.00 / $12.00 |
+| Antigravity | 3.6–3.8 Flash (until 2026-12-31) | $0.75 / $3.75 |
+| Antigravity | 3.6–3.8 Flash (from 2027-01-01) | $1.50 / $7.50 |
+| Antigravity | 3 Flash | $0.50 / $3.00 |
 | Antigravity | 2.5 Pro / Flash / Flash-Lite | $1.25 / $10.00 · $0.30 / $2.50 · $0.10 / $0.40 |
 
-Antigravity's 3.6–3.8 Flash input rate is promotional and doubles on 2027-01-01.
+These are standard short-context rates; long-context surcharges are not included. The Flash increase applies by usage date, so older usage keeps its price.
 </details>
 
 ---
@@ -404,7 +416,7 @@ Have an idea? [Open an issue](https://github.com/Hitheshkaranth/OpenTokenMonitor
 
 1. Read [ARCHITECTURE.md](./ARCHITECTURE.md) for the module map.
 2. **New provider:** implement the `UsageProvider` trait in `src-tauri/src/providers/<name>/` and register it in `registry.rs`.
-3. **Pricing update:** edit `src-tauri/src/pricing.rs` and bump the review date at the top.
+3. **Pricing update:** edit the rates and the matching `*_LISTED` ids in `src-tauri/src/pricing.rs`, bump the review date at the top, and update the rate table in this README.
 4. Before opening a PR:
 
 ```bash

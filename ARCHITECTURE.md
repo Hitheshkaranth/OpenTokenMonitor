@@ -45,7 +45,7 @@ flowchart TB
       ANTI["antigravity"]
     end
     SCAN["usage_scanners<br/>incremental JSONL parsing"]
-    STORE[("usage/store — SQLite<br/>snapshots · snapshot_history · cost_entries")]
+    STORE[("usage/store — SQLite<br/>snapshots · snapshot_history · quota_history · cost_entries")]
     subgraph DERIVE["Derived views"]
       direction LR
       FC["limit_forecast"]
@@ -106,7 +106,7 @@ sequenceDiagram
   participant UI as React
 
   T->>A: refresh_provider / refresh_all
-  A->>P: fetch_usage (live API, else local logs)
+  A->>P: fetch_usage (live source, else fallback)
   P-->>A: UsageSnapshot
   A->>S: save_snapshot + append_snapshot_history
   A->>P: fetch_cost_history(30)
@@ -121,8 +121,9 @@ sequenceDiagram
 1. Something triggers a refresh: the poll scheduler, a file watcher, a UI store
    action such as `refreshAll()`, or the tray's *Refresh All*.
 2. The trigger calls `src-tauri/src/usage/aggregator.rs`.
-3. The aggregator asks the provider for fresh usage (live API first, local logs
-   as fallback) and writes the snapshot, a `snapshot_history` row per window,
+3. The aggregator asks the provider for fresh usage (live source first; Claude and
+   Codex fall back to local logs, Antigravity to its last verified snapshot) and
+   writes the snapshot, a history row per window,
    and daily per-model costs into SQLite.
 4. **Every** refresh path then calls `post_refresh::on_snapshots_updated`, which
    updates the tray (tooltip and ring badges) and runs the alert engine.
@@ -277,6 +278,11 @@ provider always means:
 2. register it in `ProviderRegistry::new()`
 3. update any frontend provider enums or metadata maps
 
+Antigravity tries `agy usage --json` first (`antigravity/cli.rs`: 20 s timeout,
+30 s cache), then the local language server (`live_fetcher.rs`), and only then
+serves the last CLI reading as stale. It never derives quota from local logs;
+those feed token and cost history only.
+
 ### `src-tauri/src/usage/aggregator.rs`
 
 The aggregator is deliberately simple. It does not own provider-specific logic.
@@ -294,7 +300,11 @@ This module owns SQLite persistence. It is the durable source for:
 - latest snapshots (`snapshots`, one row per provider)
 - utilization history (`snapshot_history`, one row per window per fresh fetch,
   pruned to 30 days) — the input to `limit_forecast`
-- cost history (`cost_entries`, keyed by UTC day × provider × model)
+- grouped quota history (`quota_history`, same pruning) for windows that belong to
+  a model group. Rows are keyed by `UsageWindow::identity`, so the Gemini and
+  Claude/GPT weekly quotas never share history, forecasts or alerts
+- cost history (`cost_entries`, keyed by UTC day × provider × model;
+  `cache_write_1h_tokens` is the 1-hour part of `cache_write_tokens`)
 - model breakdown (including cache savings) and usage trend queries
 
 Schema changes are `PRAGMA user_version` migrations that each stamp their own
@@ -336,8 +346,6 @@ The backend is authoritative for persisted usage data.
 - Backend SQLite is the durable store.
 - Provider modules are the only layer that should know how Claude, Codex, or Antigravity are fetched.
 
-Antigravity prefers the installed `agy usage --json` CLI and parses quota buckets from `command.data.groups[].buckets[]`. The language-server source remains a compatibility fallback. Every quota-history, forecast and alert identity includes provider, optional account, model group, bucket ID and window duration; same-duration Gemini and Claude/GPT buckets must never share history. Disabled and exhausted buckets remain distinct states. Local Antigravity log parsing reports token analytics only and does not synthesize subscription quota consumption. The quota-history schema migration leaves legacy duration-only samples intact and unattributed.
-
 This separation matters because it keeps provider quirks out of the React tree.
 
 ## 6. Common Change Paths
@@ -374,8 +382,13 @@ publishes new rates:
 2. If a brand-new model alias appears in user logs, add a normalization branch
    in `usage_scanners.rs` (`normalize_codex_model`, `normalize_claude_model`,
    `normalize_antigravity_model`) so the alias maps to a known table key.
-3. Update the rate-review date in the module-level doc comment.
-4. Run `cargo test --lib` — the `pricing::tests` unit tests guard the most
+3. Add the id to the matching `*_LISTED` array. `price_status` uses these to mark
+   other models as estimated (`~$`) or unpriced (`NO PRICE`) in the UI.
+4. For a price that changes on a known date, branch on the usage day as
+   `antigravity_rates` does, so past usage keeps its old price.
+5. Update the rate-review date in the module-level doc comment and the rate table
+   in `README.md`.
+6. Run `cargo test --lib` — the `pricing::tests` unit tests guard the most
    common ordering / fallback mistakes.
 
 There is no other place in the codebase that hard-codes per-token prices.

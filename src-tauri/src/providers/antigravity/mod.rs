@@ -69,10 +69,39 @@ impl UsageProvider for AntigravityProvider {
     async fn fetch_usage(&self, _ctx: &FetchContext) -> Result<UsageSnapshot, String> {
         // Cached CLI data only wins once the language server has failed too.
         let stale_cli = match cli::fetch().await {
-            Ok(snapshot) if !snapshot.stale => return Ok(snapshot),
-            Ok(snapshot) => Some(snapshot),
+            Ok(snapshot) if !snapshot.stale => {
+                let summary = snapshot
+                    .windows
+                    .iter()
+                    .map(|w| {
+                        let label = w
+                            .quota_id
+                            .as_deref()
+                            .or(w.group.as_deref())
+                            .unwrap_or(w.window_type.as_str());
+                        if w.disabled {
+                            format!("{label}=disabled")
+                        } else {
+                            format!("{label}={:.1}%", w.utilization)
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                tracing::info!(
+                    "[antigravity] CLI fetch OK: windows_count={}, {}",
+                    snapshot.windows.len(),
+                    summary
+                );
+                return Ok(snapshot);
+            }
+            Ok(snapshot) => {
+                tracing::warn!(
+                    "[antigravity] CLI returned stale cached snapshot; trying live server"
+                );
+                Some(snapshot)
+            }
             Err(e) => {
-                tracing::debug!("[antigravity] CLI quota unavailable: {e}");
+                tracing::warn!("[antigravity] CLI quota unavailable: {e}");
                 None
             }
         };

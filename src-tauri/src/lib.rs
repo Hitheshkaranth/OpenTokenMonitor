@@ -254,7 +254,7 @@ fn init_tracing() {
     let _ = LOG_GUARD.set(guard);
 
     let env_filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("warn,open_token_monitor=info"));
+        .unwrap_or_else(|_| EnvFilter::new("warn,open_token_monitor_lib=info"));
     let console_layer = fmt::layer()
         .compact()
         .with_writer(std::io::stderr)

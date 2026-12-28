@@ -116,22 +116,59 @@ struct Cache {
 static CACHE: OnceLock<Mutex<Option<Cache>>> = OnceLock::new();
 async fn run(path: Option<PathBuf>, timeout: Duration) -> Result<UsageSnapshot, String> {
     let path = path.ok_or("Antigravity CLI not found")?;
-    let mut command = tokio::process::Command::new(path);
+    let started = Instant::now();
+    let mut command = tokio::process::Command::new(&path);
     command
         .args(["usage", "--json"])
         .kill_on_drop(true)
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+        .stdin(std::process::Stdio::null());
     #[cfg(windows)]
     command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     let output = tokio::time::timeout(timeout, command.output())
         .await
-        .map_err(|_| "Antigravity CLI timed out")?
-        .map_err(|_| "Could not start Antigravity CLI")?;
+        .map_err(|_| {
+            tracing::warn!(
+                "[antigravity] CLI timed out after {}ms ({})",
+                started.elapsed().as_millis(),
+                path.display()
+            );
+            "Antigravity CLI timed out".to_string()
+        })?
+        .map_err(|e| {
+            tracing::warn!(
+                "[antigravity] failed to start CLI ({}): {e}",
+                path.display()
+            );
+            "Could not start Antigravity CLI".to_string()
+        })?;
     if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr_preview: String = stderr.trim().chars().take(240).collect();
+        if stderr_preview.is_empty() {
+            tracing::warn!(
+                "[antigravity] CLI exited with {} after {}ms",
+                output.status,
+                started.elapsed().as_millis()
+            );
+        } else {
+            tracing::warn!(
+                "[antigravity] CLI exited with {} after {}ms: {}",
+                output.status,
+                started.elapsed().as_millis(),
+                stderr_preview
+            );
+        }
         return Err("Antigravity CLI quota request failed".to_string());
     }
-    parse(&output.stdout)
+    tracing::debug!(
+        "[antigravity] CLI usage completed in {}ms ({} bytes)",
+        started.elapsed().as_millis(),
+        output.stdout.len()
+    );
+    parse(&output.stdout).map_err(|e| {
+        tracing::warn!("[antigravity] CLI parse failed: {e}");
+        e
+    })
 }
 
 async fn cached<F, Fut>(
@@ -189,6 +226,23 @@ mod tests {
         assert!(snapshot.windows[3].disabled);
         assert_eq!(snapshot.windows[2].utilization, 100.0);
         assert!(snapshot.windows[0].resets_at.is_none());
+    }
+    #[test]
+    fn parses_agy_1_6_usage_json_shape() {
+        let data = br#"{"conversation_id":"","status":"SUCCESS","response":"Gemini Models\tWeekly Limit Remaining\t94%\t2027-01-04T10:39:19Z\n","duration_seconds":0,"num_turns":0,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},"command":{"name":"usage","data":{"description":"Quota description","groups":[{"name":"Gemini Models","description":"Models within this group: Gemini Helium, Gemini Hydrogen","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","description":"desc","window":"weekly","remaining_fraction":0.9358322620391846,"reset_time":"2027-01-04T10:39:19Z"},{"id":"gemini-5h","name":"Five Hour Limit Remaining","description":"desc","window":"5h","remaining_fraction":0.7433289289474487,"reset_time":"2026-12-28T15:39:19Z"}]}]}}}"#;
+        let snapshot = parse(data).unwrap();
+        assert_eq!(snapshot.windows.len(), 2);
+        assert_eq!(
+            snapshot.windows[0].quota_id.as_deref(),
+            Some("gemini-weekly")
+        );
+        assert_eq!(snapshot.windows[0].window_type, WindowType::Weekly);
+        assert!((snapshot.windows[0].utilization - 6.41677379608154).abs() < 1e-9);
+        assert!(snapshot.windows[0].resets_at.is_some());
+        assert_eq!(snapshot.windows[1].quota_id.as_deref(), Some("gemini-5h"));
+        assert_eq!(snapshot.windows[1].window_type, WindowType::FiveHour);
+        assert!((snapshot.windows[1].utilization - 25.66710710525513).abs() < 1e-9);
+        assert!(snapshot.windows[1].resets_at.is_some());
     }
     #[test]
     fn rejects_bad_json_and_auth_failure() {

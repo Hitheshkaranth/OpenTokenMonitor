@@ -9,7 +9,7 @@
 //! - OpenAI:     <https://developers.openai.com/api/docs/pricing>
 //! - Google AI:  <https://ai.google.dev/gemini-api/docs/pricing>
 //!
-//! Rates last reviewed: **2026-12-26**. Prices reflect the standard / ≤200K-context
+//! Rates last reviewed: **2026-12-28**. Prices reflect the standard / ≤200K-context
 //! tier; long-context surcharges are not tracked because we don't capture
 //! context size from local logs.
 //!
@@ -373,6 +373,7 @@ pub fn codex_cost_usd(model: &str, input: u64, cached_input: u64, output: u64) -
 ///
 /// Tiers (Dec 2026, ≤200K-context tier):
 /// - 4 Carbon               →  $4.00  / $0.20   / $20.00
+/// - 4 Argon (retired → Carbon) → $4.00 / $0.20 / $20.00 ($2.00 / $0.10 / $10.00 before 2026-12-01)
 /// - 4 Neon                 →  $3.00  / $0.15   / $15.00
 /// - 4 Hydrogen / Helium    →  $1.50  / $0.075  / $7.50
 /// - 3.6 / 3.7 / 3.8 Flash  →  $0.75  / $0.075  / $3.75, doubling 2027-01-01
@@ -405,6 +406,16 @@ pub fn antigravity_rates(model: &str, day: &str) -> (f64, f64, f64) {
     // 4.x family: named, not sized.
     if m.contains("carbon") {
         return (4.00, 0.20, 20.00);
+    }
+    // 4 Argon moved from its $2/$10 intro rate to Carbon's $4/$20 on 2026-12-01
+    // (and retired onto Carbon on 2026-12-15). Match "4-argon" specifically so
+    // hypothetical future generations like "5-argon" stay estimated.
+    if m.contains("4-argon") {
+        return if day >= "2026-12-01" {
+            (4.00, 0.20, 20.00)
+        } else {
+            (2.00, 0.10, 10.00)
+        };
     }
     if m.contains("neon") {
         return (3.00, 0.15, 15.00);
@@ -569,10 +580,12 @@ const CODEX_LISTED: &[&str] = &[
 
 const ANTIGRAVITY_LISTED: &[&str] = &[
     "4-carbon",
+    "4-argon",
     "4-neon",
     "4-hydrogen",
     "helium",
     "3-8-flash",
+    "3-7-flash",
     "3-6-flash",
     "3-5-flash",
     "3-5-flash-lite",
@@ -620,9 +633,18 @@ pub fn price_status(provider: ProviderId, model: &str) -> PriceStatus {
         ),
         ProviderId::Antigravity => {
             let id = m.replace('.', "-");
-            let id = id.strip_prefix("antigravity-").unwrap_or(&id);
+            let id = id
+                .strip_prefix("antigravity-")
+                .or_else(|| id.strip_prefix("gemini-"))
+                .unwrap_or(&id);
             let id = id.strip_suffix("-customtools").unwrap_or(id);
             let id = id.strip_suffix("-preview").unwrap_or(id);
+            // `agy models` appends reasoning-effort tiers (`gemini-helium-high`,
+            // `gemini-4-hydrogen-xhigh`, etc.) to the base model id.
+            let id = ["-xhigh", "-high", "-medium", "-low", "-max"]
+                .iter()
+                .find_map(|suffix| id.strip_suffix(suffix))
+                .unwrap_or(id);
             (ANTIGRAVITY_LISTED.contains(&id), true)
         }
     };
@@ -763,6 +785,22 @@ mod tests {
             antigravity_rates("antigravity-4-neon", DAY),
             (3.00, 0.15, 15.00)
         );
+        assert_eq!(
+            antigravity_rates("gemini-4-argon", "2026-11-30"),
+            (2.00, 0.10, 10.00)
+        );
+        assert_eq!(
+            antigravity_rates("gemini-4-argon", "2026-12-01"),
+            (4.00, 0.20, 20.00)
+        );
+        assert_eq!(
+            antigravity_rates("gemini-helium-high", DAY),
+            (1.50, 0.075, 7.50)
+        );
+        assert_eq!(
+            antigravity_rates("gemini-4-hydrogen-xhigh", DAY),
+            (1.50, 0.075, 7.50)
+        );
     }
 
     #[test]
@@ -789,6 +827,14 @@ mod tests {
             (
                 ProviderId::Antigravity,
                 "antigravity-3.1-pro-preview",
+                Listed,
+            ),
+            (ProviderId::Antigravity, "antigravity-3.7-flash", Listed),
+            (ProviderId::Antigravity, "antigravity-4-argon", Listed),
+            (ProviderId::Antigravity, "gemini-helium-high", Listed),
+            (
+                ProviderId::Antigravity,
+                "antigravity-4-hydrogen-xhigh",
                 Listed,
             ),
             (ProviderId::Antigravity, "antigravity-5-argon", Estimated),
